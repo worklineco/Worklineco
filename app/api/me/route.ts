@@ -45,6 +45,9 @@ export async function GET() {
   const hasTrustedRole = trustedRole.length > 0;
 
   return NextResponse.json({
+    canDeleteRegisters:
+      hasTrustedRole &&
+      (trustedRole.toLowerCase().includes("senior manager") || trustedRole.toLowerCase().includes("partner")),
     canEditRegisters: hasTrustedRole && (!isArticle || isWorklineAdmin),
     isArticle,
     isWorklineAdmin,
