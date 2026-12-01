@@ -897,6 +897,10 @@ export async function DELETE(request: Request) {
     return viewOnlyRegisterResponse("TaskLine");
   }
 
+  if (!canDeleteRegisterRows(auth.user)) {
+    return deleteRightsResponse();
+  }
+
   const searchParams = new URL(request.url).searchParams;
   const id = searchParams.get("id");
   const registerKey = getRegisterKey(searchParams);
@@ -949,6 +953,10 @@ async function bulkDeleteRows(
   rawRecordIds: string[],
   registerKey: RegisterKey
 ) {
+  if (!canDeleteRegisterRows(user)) {
+    return deleteRightsResponse();
+  }
+
   const recordIds = Array.from(new Set(rawRecordIds.map(text).filter(Boolean)));
   if (!recordIds.length || recordIds.length > 10) {
     return NextResponse.json({ error: "Select between 1 and 10 TaskLine tasks to delete." }, { status: 400 });
@@ -1112,6 +1120,12 @@ async function importRows(
         .map(({ targetId }) => targetId)
     )
   );
+  if (deleteIds.length && !canDeleteRegisterRows(user)) {
+    return NextResponse.json(
+      { error: "Import stopped: only Senior Managers and Partners can delete register rows. Remove the Delete rows and try again." },
+      { status: 403 }
+    );
+  }
   const updates = actionableRows.filter(
     ({ action, targetId }) => action === "update" && accessibleTargetIds.has(targetId)
   );
@@ -1968,6 +1982,19 @@ function applyTeamAccess(row: TaskLineRow, access: AccessScope) {
     ...row,
     team: access.team
   };
+}
+
+/** Deleting register rows is reserved for Senior Managers and Partners (trusted role). */
+function canDeleteRegisterRows(user: User) {
+  const role = String(user.app_metadata?.workline_role ?? "").trim().toLowerCase();
+  return role.includes("senior manager") || role.includes("partner");
+}
+
+function deleteRightsResponse() {
+  return NextResponse.json(
+    { error: "Only Senior Managers and Partners can delete register rows." },
+    { status: 403 }
+  );
 }
 
 function canAccessRecord(record: TaskRecord, access: AccessScope) {
