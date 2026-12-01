@@ -13,6 +13,10 @@ export const viewOnlyRegisterMessage =
  */
 export function useRegisterEditAccess() {
   const [canEditRegister, setCanEditRegister] = useState(true);
+  // Deleting register rows is reserved for Senior Managers and Partners, so
+  // the delete affordance starts hidden and only appears once /api/me
+  // confirms the trusted role. The server enforces this independently.
+  const [canDeleteRegister, setCanDeleteRegister] = useState(false);
   const canEditRegisterRef = useRef(true);
 
   useEffect(() => {
@@ -21,11 +25,17 @@ export function useRegisterEditAccess() {
     (async () => {
       try {
         const response = await fetch("/api/me", { cache: "no-store" });
-        const result = (await response.json().catch(() => null)) as { canEditRegisters?: boolean } | null;
+        const result = (await response.json().catch(() => null)) as {
+          canDeleteRegisters?: boolean;
+          canEditRegisters?: boolean;
+        } | null;
 
         if (!cancelled && response.ok && result?.canEditRegisters === false) {
           setCanEditRegister(false);
           canEditRegisterRef.current = false;
+        }
+        if (!cancelled && response.ok && result?.canDeleteRegisters === true) {
+          setCanDeleteRegister(true);
         }
       } catch {
         // Default to editable UI; the server still blocks disallowed writes.
@@ -37,5 +47,5 @@ export function useRegisterEditAccess() {
     };
   }, []);
 
-  return { canEditRegister, canEditRegisterRef };
+  return { canDeleteRegister, canEditRegister, canEditRegisterRef };
 }
