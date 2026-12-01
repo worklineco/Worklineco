@@ -320,6 +320,9 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
   const registerAccess = useRegisterEditAccess();
   const readOnlyRef = useRef(false);
   const canEditRegisterRef = isCombinedView ? readOnlyRef : registerAccess.canEditRegisterRef;
+  // Row deletion is for Senior Managers and Partners only, and never on the
+  // read-only combined overview.
+  const canDeleteRows = !isCombinedView && registerAccess.canDeleteRegister;
   const viewOnlyRegisterMessage = isCombinedView ? combinedRegisterReadOnlyMessage : sharedViewOnlyRegisterMessage;
   const [isViewOnlyDialogOpen, setIsViewOnlyDialogOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1652,6 +1655,33 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
   }
 
 
+  /** Permanently deletes a saved row (Senior Manager / Partner only). */
+  async function deleteTaskRow(row: TaskLineRow) {
+    if (!canEditRegisterRef.current) {
+      setMessage(viewOnlyRegisterMessage);
+      return;
+    }
+    const label = getRowLabel(row, rowsRef.current) || "this task";
+    if (!window.confirm(`Delete ${label}? This removes the row permanently and is written to the audit trail.`)) {
+      return;
+    }
+    const previous = rowsRef.current;
+    setRows((current) => current.filter((item) => item.__id !== row.__id));
+    try {
+      const response = await fetch(taskLineApiQuery(`id=${encodeURIComponent(row.__id)}`), { method: "DELETE" });
+      const result = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) {
+        setRows(previous);
+        setMessage(result?.error ?? "Could not delete the task.");
+        return;
+      }
+      setMessage(`Deleted ${label}.`);
+    } catch {
+      setRows(previous);
+      setMessage("Could not delete the task.");
+    }
+  }
+
   function viewRowHistory(row: TaskLineRow) {
     void showAuditTrail(row);
   }
@@ -2669,6 +2699,17 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
                           type="button"
                         >
                           <Scale className="size-3.5" />
+                        </button>
+                      ) : null}
+                      {canDeleteRows && !text(row.__id).startsWith("draft-") ? (
+                        <button
+                          aria-label={`Delete ${getRowLabel(row, rowsRef.current) || "TaskLine row"}`}
+                          className="inline-flex size-7 items-center justify-center rounded border border-rose-200 text-rose-700 transition hover:bg-rose-50"
+                          onClick={() => void deleteTaskRow(row)}
+                          title="Delete this task (Senior Manager / Partner only)"
+                          type="button"
+                        >
+                          <Trash2 className="size-3.5" />
                         </button>
                       ) : null}
                     </div>
