@@ -36,7 +36,7 @@ const ARTICLE_ASSISTANT_TENURE_DAYS = 730;
 const teamsCacheKey = "teams:members:v1";
 const editableGridTemplate = "grid-cols-[0.4fr_1.1fr_0.7fr_1.3fr_1fr_0.9fr_0.9fr_0.8fr]";
 const readOnlyGridTemplate = "grid-cols-[0.4fr_1.1fr_0.7fr_1.3fr_1fr_0.9fr_0.9fr]";
-const roleOptions = ["Article Assistant", "Associate", "Senior Associate", "Manager", "Senior Manager", "Partner", "Accounts", "Others"];
+const roleOptions = ["Article Assistant", "Analyst", "Associate", "Senior Associate", "Manager", "Senior Manager", "Partner", "Accounts", "Others"];
 
 export function TeamsPanel() {
   const [members, setMembers] = useState<TeamMember[]>([]);
