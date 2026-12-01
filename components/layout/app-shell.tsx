@@ -59,7 +59,7 @@ const navItems: NavItem[] = [
 const bareRoutePrefixes = ["/login", "/gst-council", "/resources", "/onboarding", "/auth"];
 
 // Same designation list as the Teams register editor.
-const profileRoleOptions = ["Article Assistant", "Associate", "Senior Associate", "Manager", "Senior Manager", "Partner", "Accounts", "Others"];
+const profileRoleOptions = ["Article Assistant", "Analyst", "Associate", "Senior Associate", "Manager", "Senior Manager", "Partner", "Accounts", "Others"];
 // Saving goes through the Teams register API, which only these roles may use.
 const profileEditorRoles = ["partner", "others"];
 
