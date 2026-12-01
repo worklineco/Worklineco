@@ -26,6 +26,9 @@ export function isManagerRoleText(roleText: string) {
   const normalized = roleText.toLowerCase();
   return (
     normalized.includes("manager") ||
+    // Analysts are at par with Managers: team-wide calendar, pendency boards
+    // and the team's reminder/allocation mails.
+    normalized.includes("analyst") ||
     normalized.includes("partner") ||
     normalized.includes("owner") ||
     normalized.includes("admin")
