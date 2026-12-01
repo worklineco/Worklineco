@@ -320,7 +320,7 @@ export function PartnerDashboard() {
   // the first tab and the only editable one.
   const visiblePads = teamPads.filter(
     (pad) =>
-      /manager|associate/i.test(pad.designation) &&
+      /manager|associate|analyst/i.test(pad.designation) &&
       pad.email.trim().toLowerCase() !== profileEmail.trim().toLowerCase()
   );
   const activePad = visiblePads.find((pad) => pad.userId === activePadUserId) ?? null;
