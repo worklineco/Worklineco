@@ -43,6 +43,7 @@ const navItems: NavItem[] = [
   { href: "/gstr-9-9c", icon: FileSpreadsheet, label: "GSTR - 9 9C" },
   { href: "/non-litigation", icon: ListChecks, label: "Non-Litigation" },
   { href: "/taskline", icon: ListChecks, label: "Litigation" },
+  { href: "/misc-litigation", icon: Scale, label: "Misc Litigation" },
   { href: "/gstat", icon: Scale, label: "GSTAT" },
   { href: "/cestat", icon: Scale, label: "CESTAT" },
   { href: "/high-court", icon: Scale, label: "High Court" },
