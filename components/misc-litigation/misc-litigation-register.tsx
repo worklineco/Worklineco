@@ -1,7 +1,8 @@
 "use client";
 
-import { Plus, RotateCcw, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Filter, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { filterOptionHighlightClass, useFilterMenuKeys } from "@/components/shared/filter-menu-keys";
 import { useRegisterEditAccess, viewOnlyRegisterMessage } from "@/lib/use-register-access";
 
 type MiscRow = {
@@ -35,6 +36,136 @@ const columnHeads: Array<{ key: keyof MiscRow; label: string; width: string }> =
 
 const cellClass =
   "h-8 w-full rounded-md border border-transparent bg-transparent px-2 text-sm font-semibold text-slate-900 outline-none transition focus:border-navy-400 focus:bg-white disabled:cursor-not-allowed";
+const blanksLabel = "(Blanks)";
+const numericColumns = new Set<keyof MiscRow>(["fees", "engaged_counsel_fees"]);
+
+/** Sort key: dates become yyyymmdd, numbers pad, blanks always sort last. */
+function sortValue(row: MiscRow, key: keyof MiscRow) {
+  const raw = String(row[key] ?? "").trim();
+  if (!raw) {
+    return "";
+  }
+  if (key === "due_date") {
+    const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(raw);
+    return match ? `${match[3]}${match[2]}${match[1]}` : raw.toLowerCase();
+  }
+  if (numericColumns.has(key)) {
+    const numeric = Number.parseFloat(raw.replace(/[^0-9.-]/g, ""));
+    return Number.isFinite(numeric) ? String(numeric).padStart(16, "0") : raw.toLowerCase();
+  }
+  return raw.toLowerCase();
+}
+
+function filterLabel(value: string) {
+  return value.trim() || blanksLabel;
+}
+
+/** Excel-style column filter menu: search, tick values, Apply. */
+function ColumnFilterMenu({
+  onApply,
+  onClose,
+  selected,
+  values
+}: {
+  onApply: (selected: string[] | null) => void;
+  onClose: () => void;
+  selected: string[] | null;
+  values: string[];
+}) {
+  const [search, setSearch] = useState("");
+  const [draft, setDraft] = useState<Set<string>>(() => new Set(selected ?? values));
+  const query = search.trim().toLowerCase();
+  const visibleValues = query ? values.filter((value) => filterLabel(value).toLowerCase().includes(query)) : values;
+
+  function toggleValue(value: string) {
+    setDraft((current) => {
+      const next = new Set(current);
+      if (next.has(value)) {
+        next.delete(value);
+      } else {
+        next.add(value);
+      }
+      return next;
+    });
+  }
+
+  function applyDraft() {
+    const chosen = values.filter((value) => draft.has(value));
+    onApply(chosen.length === values.length ? null : chosen);
+  }
+
+  const { handleMenuKeyDown, highlight, setHighlight } = useFilterMenuKeys({
+    itemCount: visibleValues.length,
+    onApply: applyDraft,
+    onToggleIndex: (index) => toggleValue(visibleValues[index])
+  });
+
+  return (
+    <>
+      <div className="fixed inset-0 z-[70]" onClick={onClose} />
+      <div
+        className="absolute left-0 top-full z-[75] mt-1 flex max-h-80 w-64 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-2 text-left shadow-xl"
+        onKeyDown={handleMenuKeyDown}
+      >
+        <input
+          autoFocus
+          className="mb-2 h-8 w-full rounded-md border border-slate-200 px-2 text-xs font-semibold normal-case outline-none focus:border-navy-400"
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setHighlight(-1);
+          }}
+          placeholder="Search values"
+          value={search}
+        />
+        <div className="mb-2 flex gap-2 text-[11px] font-bold">
+          <button className="text-navy-700 hover:underline" onClick={() => setDraft(new Set(values))} type="button">
+            Select all
+          </button>
+          <button className="text-slate-500 hover:underline" onClick={() => setDraft(new Set())} type="button">
+            Clear
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">
+          {visibleValues.length ? (
+            visibleValues.map((value, index) => (
+              <label
+                className={`flex cursor-pointer items-center gap-2 px-1 py-1 text-xs font-semibold normal-case text-slate-700${filterOptionHighlightClass(index === highlight)}`}
+                data-filter-option={index}
+                key={value || "__blank__"}
+              >
+                <input
+                  checked={draft.has(value)}
+                  className="size-3.5 accent-navy-700"
+                  onChange={() => toggleValue(value)}
+                  type="checkbox"
+                />
+                <span className="truncate">{filterLabel(value)}</span>
+              </label>
+            ))
+          ) : (
+            <p className="px-1 py-2 text-xs font-semibold text-slate-400">No values match.</p>
+          )}
+        </div>
+        <div className="mt-2 flex justify-end gap-2 border-t border-slate-100 pt-2">
+          <button
+            className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-50"
+            onClick={onClose}
+            type="button"
+          >
+            Cancel
+          </button>
+          <button
+            className="rounded-md bg-navy-700 px-2.5 py-1 text-xs font-black text-white hover:bg-navy-800"
+            onClick={applyDraft}
+            type="button"
+          >
+            Apply
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
 
 export function MiscLitigationRegister() {
   const { canDeleteRegister, canEditRegister } = useRegisterEditAccess();
@@ -42,6 +173,11 @@ export function MiscLitigationRegister() {
   const [isLoading, setIsLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [search, setSearch] = useState("");
+  const [sortKey, setSortKey] = useState<keyof MiscRow | "">("");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  // null/absent = no filter on that column; otherwise the ticked raw values.
+  const [columnFilters, setColumnFilters] = useState<Partial<Record<keyof MiscRow, string[]>>>({});
+  const [openFilterKey, setOpenFilterKey] = useState<keyof MiscRow | "">("");
   const rowsRef = useRef<MiscRow[]>([]);
   rowsRef.current = rows;
   // One in-flight save per row keeps quick edits from overwriting each other.
@@ -143,10 +279,48 @@ export function MiscLitigationRegister() {
     }
   }
 
+  function toggleSort(key: keyof MiscRow) {
+    if (sortKey === key) {
+      if (sortDir === "asc") {
+        setSortDir("desc");
+      } else {
+        setSortKey("");
+        setSortDir("asc");
+      }
+      return;
+    }
+    setSortKey(key);
+    setSortDir("asc");
+  }
+
   const query = search.trim().toLowerCase();
-  const visibleRows = query
-    ? rows.filter((row) => Object.values(row).some((value) => String(value).toLowerCase().includes(query)))
-    : rows;
+  const activeFilters = Object.entries(columnFilters).filter(([, selected]) => Array.isArray(selected)) as Array<
+    [keyof MiscRow, string[]]
+  >;
+  const visibleRows = useMemo(() => {
+    let result = rows;
+    if (activeFilters.length) {
+      result = result.filter((row) =>
+        activeFilters.every(([key, selected]) => selected.includes(String(row[key] ?? "").trim()))
+      );
+    }
+    if (query) {
+      result = result.filter((row) => Object.values(row).some((value) => String(value).toLowerCase().includes(query)));
+    }
+    if (sortKey) {
+      const direction = sortDir === "asc" ? 1 : -1;
+      result = [...result].sort((first, second) => {
+        const a = sortValue(first, sortKey);
+        const b = sortValue(second, sortKey);
+        if (!a && !b) return 0;
+        if (!a) return 1;
+        if (!b) return -1;
+        return a.localeCompare(b) * direction;
+      });
+    }
+    return result;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, query, sortKey, sortDir, columnFilters]);
   const gridTemplate = `${columnHeads.map((column) => column.width).join(" ")} 4.5rem`;
 
   return (
@@ -179,11 +353,72 @@ export function MiscLitigationRegister() {
       <div className="overflow-x-auto">
         <div className="min-w-[72rem]">
           <div className="grid items-center gap-1 border-b-2 border-slate-200 pb-2" style={{ gridTemplateColumns: gridTemplate }}>
-            {columnHeads.map((column) => (
-              <p className="px-2 text-[11px] font-black uppercase tracking-wide text-slate-500" key={column.key}>
-                {column.label}
-              </p>
-            ))}
+            {columnHeads.map((column) => {
+              const filterActive = Array.isArray(columnFilters[column.key]);
+              const distinctValues = Array.from(new Set(rows.map((row) => String(row[column.key] ?? "").trim()))).sort(
+                (first, second) => filterLabel(first).localeCompare(filterLabel(second))
+              );
+              return (
+                <div className="relative flex items-center gap-0.5 px-2" key={column.key}>
+                  <button
+                    className="flex min-w-0 items-center gap-1 text-left text-[11px] font-black uppercase tracking-wide text-slate-500 transition hover:text-navy-700"
+                    onClick={() => toggleSort(column.key)}
+                    title="Sort (click again to reverse, a third time to clear)"
+                    type="button"
+                  >
+                    <span className="truncate">{column.label}</span>
+                    {sortKey === column.key ? (
+                      sortDir === "asc" ? <ArrowUp className="size-3 shrink-0" /> : <ArrowDown className="size-3 shrink-0" />
+                    ) : null}
+                  </button>
+                  <button
+                    aria-label={`Filter ${column.label}`}
+                    className={`shrink-0 rounded p-0.5 transition ${filterActive ? "text-navy-700" : "text-slate-300 hover:text-navy-700"}`}
+                    onClick={() => setOpenFilterKey((current) => (current === column.key ? "" : column.key))}
+                    title={filterActive ? "Filter active" : "Filter this column"}
+                    type="button"
+                  >
+                    <Filter className={`size-3 ${filterActive ? "fill-navy-700" : ""}`} />
+                  </button>
+                  {filterActive ? (
+                    <button
+                      aria-label={`Clear ${column.label} filter`}
+                      className="shrink-0 rounded p-0.5 text-slate-400 hover:text-rose-600"
+                      onClick={() =>
+                        setColumnFilters((current) => {
+                          const next = { ...current };
+                          delete next[column.key];
+                          return next;
+                        })
+                      }
+                      title="Clear this filter"
+                      type="button"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  ) : null}
+                  {openFilterKey === column.key ? (
+                    <ColumnFilterMenu
+                      onApply={(selected) => {
+                        setColumnFilters((current) => {
+                          const next = { ...current };
+                          if (selected === null) {
+                            delete next[column.key];
+                          } else {
+                            next[column.key] = selected;
+                          }
+                          return next;
+                        });
+                        setOpenFilterKey("");
+                      }}
+                      onClose={() => setOpenFilterKey("")}
+                      selected={columnFilters[column.key] ?? null}
+                      values={distinctValues}
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
             <p className="px-2 text-[11px] font-black uppercase tracking-wide text-slate-500">Actions</p>
           </div>
 
