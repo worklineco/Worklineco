@@ -1,7 +1,8 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Filter, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Filter, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx-js-style";
 import { filterOptionHighlightClass, useFilterMenuKeys } from "@/components/shared/filter-menu-keys";
 import { useRegisterEditAccess, viewOnlyRegisterMessage } from "@/lib/use-register-access";
 
@@ -58,6 +59,156 @@ function sortValue(row: MiscRow, key: keyof MiscRow) {
 
 function filterLabel(value: string) {
   return value.trim() || blanksLabel;
+}
+
+type RowFields = Omit<MiscRow, "id">;
+
+const emptyForm: RowFields = {
+  name: "",
+  task_nature: "",
+  status: "Open",
+  due_date: "",
+  fees: "",
+  billing: "",
+  engaged_counsel: "",
+  engaged_counsel_fees: "",
+  forum: ""
+};
+
+/** Form checks mirroring the registers: name needed, date dd-mm-yyyy, fees numeric. */
+function validateForm(form: RowFields) {
+  if (!form.name.trim()) {
+    return "Name is required.";
+  }
+  if (form.due_date.trim() && !/^\d{2}-\d{2}-\d{4}$/.test(form.due_date.trim())) {
+    return "Due Date must be dd-mm-yyyy.";
+  }
+  for (const [label, value] of [["Fees", form.fees], ["Engaged Counsel Fees", form.engaged_counsel_fees]] as const) {
+    if (value.trim() && !Number.isFinite(Number.parseFloat(value.replace(/[^0-9.-]/g, "")))) {
+      return `${label} must be a number.`;
+    }
+  }
+  return "";
+}
+
+const formControlClass =
+  "h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-900 outline-none focus:border-navy-400";
+
+/** Add/Edit form, same pattern as the other registers: labeled fields, pinned footer. */
+function RowFormModal({
+  initial,
+  onClose,
+  onSave,
+  title
+}: {
+  initial: RowFields;
+  onClose: () => void;
+  onSave: (form: RowFields) => Promise<string>;
+  title: string;
+}) {
+  const [form, setForm] = useState<RowFields>(initial);
+  const [error, setError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+
+  function setField(key: keyof RowFields, value: string) {
+    setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  async function save() {
+    const problem = validateForm(form);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setIsSaving(true);
+    const failure = await onSave(form);
+    if (failure) {
+      setError(failure);
+      setIsSaving(false);
+      return;
+    }
+    onClose();
+  }
+
+  return (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-4">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <header className="flex items-center justify-between border-b border-slate-200 px-5 py-3">
+          <h2 className="text-base font-black text-slate-950">{title}</h2>
+          <button className="rounded-lg p-1 text-slate-500 hover:bg-slate-100" onClick={onClose} type="button">
+            <X className="size-4" />
+          </button>
+        </header>
+        <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto p-5 sm:grid-cols-2">
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500 sm:col-span-2">
+            Name
+            <input autoFocus className={`${formControlClass} mt-1 normal-case`} onChange={(event) => setField("name", event.target.value)} placeholder="Party / matter name" value={form.name} />
+          </label>
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Task Nature
+            <select className={`${formControlClass} mt-1 normal-case`} onChange={(event) => setField("task_nature", event.target.value)} value={form.task_nature}>
+              <option value="">Select</option>
+              {taskNatureOptions.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Status
+            <select className={`${formControlClass} mt-1 normal-case`} onChange={(event) => setField("status", event.target.value)} value={form.status}>
+              <option value="">Select</option>
+              {statusOptions.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Due Date
+            <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => setField("due_date", event.target.value)} placeholder="dd-mm-yyyy" value={form.due_date} />
+          </label>
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Fees
+            <input className={`${formControlClass} mt-1 normal-case`} inputMode="decimal" onChange={(event) => setField("fees", event.target.value)} placeholder="0" value={form.fees} />
+          </label>
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Billing
+            <select className={`${formControlClass} mt-1 normal-case`} onChange={(event) => setField("billing", event.target.value)} value={form.billing}>
+              <option value="">Select</option>
+              {billingOptions.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          </label>
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Engaged Counsel
+            <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => setField("engaged_counsel", event.target.value)} placeholder="Counsel name" value={form.engaged_counsel} />
+          </label>
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Engaged Counsel Fees
+            <input className={`${formControlClass} mt-1 normal-case`} inputMode="decimal" onChange={(event) => setField("engaged_counsel_fees", event.target.value)} placeholder="0" value={form.engaged_counsel_fees} />
+          </label>
+          <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+            Forum
+            <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => setField("forum", event.target.value)} placeholder="Court / authority" value={form.forum} />
+          </label>
+        </div>
+        {error ? <p className="border-t border-rose-100 bg-rose-50 px-5 py-2 text-sm font-bold text-rose-700">{error}</p> : null}
+        <footer className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3">
+          <button className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50" onClick={onClose} type="button">
+            Cancel
+          </button>
+          <button
+            className="rounded-xl bg-navy-700 px-4 py-2 text-sm font-black text-white hover:bg-navy-800 disabled:opacity-50"
+            disabled={isSaving}
+            onClick={() => void save()}
+            type="button"
+          >
+            {isSaving ? "Saving..." : "Save"}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
 }
 
 /** Excel-style column filter menu: search, tick values, Apply. */
@@ -178,6 +329,8 @@ export function MiscLitigationRegister() {
   // null/absent = no filter on that column; otherwise the ticked raw values.
   const [columnFilters, setColumnFilters] = useState<Partial<Record<keyof MiscRow, string[]>>>({});
   const [openFilterKey, setOpenFilterKey] = useState<keyof MiscRow | "">("");
+  // "" = closed, "new" = add form, otherwise the row id being edited.
+  const [formRowId, setFormRowId] = useState("");
   const rowsRef = useRef<MiscRow[]>([]);
   rowsRef.current = rows;
   // One in-flight save per row keeps quick edits from overwriting each other.
@@ -201,27 +354,47 @@ export function MiscLitigationRegister() {
     })();
   }, []);
 
-  async function addRow() {
-    if (!canEditRegister) {
-      setMessage(viewOnlyRegisterMessage);
-      return;
-    }
+  /** Saves the Add/Edit form; returns an error message, or "" on success. */
+  async function saveForm(form: RowFields) {
     try {
+      const isNew = formRowId === "new";
       const response = await fetch(apiPath, {
-        body: JSON.stringify({ action: "add", row: { status: "Open" } }),
+        body: JSON.stringify(isNew ? { action: "add", row: form } : { action: "update", id: formRowId, row: form }),
         headers: { "Content-Type": "application/json" },
         method: "POST"
       });
       const result = (await response.json().catch(() => null)) as { error?: string; row?: MiscRow } | null;
       if (!response.ok || !result?.row) {
-        setMessage(result?.error ?? "Could not add a row.");
-        return;
+        return result?.error ?? "Could not save the row.";
       }
-      setRows((current) => [result.row as MiscRow, ...current]);
-      setMessage("");
+      const saved = result.row as MiscRow;
+      setRows((current) => (isNew ? [saved, ...current] : current.map((row) => (row.id === saved.id ? saved : row))));
+      setMessage(isNew ? `Added ${saved.name.trim() || "the new row"}.` : `Saved ${saved.name.trim() || "the row"}.`);
+      return "";
     } catch {
-      setMessage("Could not add a row.");
+      return "Could not save the row.";
     }
+  }
+
+  /** Exports the current view (filters, search and sort applied) as Excel. */
+  function exportView() {
+    const exportRows = visibleRows.map((row, index) => ({
+      "S.no.": index + 1,
+      "Name": row.name,
+      "Task Nature": row.task_nature,
+      "Status": row.status,
+      "Due Date": row.due_date,
+      "Fees": row.fees,
+      "Billing": row.billing,
+      "Engaged Counsel": row.engaged_counsel,
+      "Engaged Counsel Fees": row.engaged_counsel_fees,
+      "Forum": row.forum
+    }));
+    const worksheet = XLSX.utils.json_to_sheet(exportRows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Misc Litigation");
+    XLSX.writeFile(workbook, "workline-misc-litigation.xlsx");
+    setMessage(`Exported ${exportRows.length} row${exportRows.length === 1 ? "" : "s"}.`);
   }
 
   function updateCell(id: string, key: keyof MiscRow, value: string) {
@@ -329,11 +502,20 @@ export function MiscLitigationRegister() {
         <button
           className="inline-flex items-center gap-1.5 rounded-xl bg-navy-700 px-3 py-2 text-sm font-black text-white transition hover:bg-navy-800 disabled:opacity-50"
           disabled={!canEditRegister}
-          onClick={() => void addRow()}
+          onClick={() => (canEditRegister ? setFormRowId("new") : setMessage(viewOnlyRegisterMessage))}
           type="button"
         >
           <Plus className="size-4" />
           Add row
+        </button>
+        <button
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-600 transition hover:bg-slate-50"
+          onClick={exportView}
+          title="Download the current view (filters and sort applied) as Excel"
+          type="button"
+        >
+          <Download className="size-4" />
+          Export view
         </button>
         <input
           className="h-9 w-64 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-navy-400"
@@ -460,6 +642,16 @@ export function MiscLitigationRegister() {
                 <input className={cellClass} disabled={!canEditRegister} inputMode="decimal" onBlur={() => saveRow(row.id)} onChange={(event) => updateCell(row.id, "engaged_counsel_fees", event.target.value)} placeholder="0" value={row.engaged_counsel_fees} />
                 <input className={cellClass} disabled={!canEditRegister} onBlur={() => saveRow(row.id)} onChange={(event) => updateCell(row.id, "forum", event.target.value)} placeholder="Court / authority" value={row.forum} />
                 <div className="flex items-center gap-1 px-1">
+                  <button
+                    aria-label={`Edit ${row.name || "row"}`}
+                    className="inline-flex size-7 items-center justify-center rounded border border-sky-200 text-sky-700 transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={!canEditRegister}
+                    onClick={() => (canEditRegister ? setFormRowId(row.id) : setMessage(viewOnlyRegisterMessage))}
+                    title="Edit in a form"
+                    type="button"
+                  >
+                    <Pencil className="size-3.5" />
+                  </button>
                   {canDeleteRegister ? (
                     <button
                       aria-label={`Delete ${row.name || "row"}`}
@@ -481,6 +673,27 @@ export function MiscLitigationRegister() {
           )}
         </div>
       </div>
+
+      {formRowId ? (
+        <RowFormModal
+          initial={
+            formRowId === "new"
+              ? emptyForm
+              : (() => {
+                  const row = rows.find((item) => item.id === formRowId);
+                  if (!row) {
+                    return emptyForm;
+                  }
+                  const fields: Record<string, string> = { ...row };
+                  delete fields.id;
+                  return fields as RowFields;
+                })()
+          }
+          onClose={() => setFormRowId("")}
+          onSave={saveForm}
+          title={formRowId === "new" ? "Add Misc Litigation row" : "Edit Misc Litigation row"}
+        />
+      ) : null}
     </section>
   );
 }
