@@ -825,7 +825,11 @@ function billingTeamVariants(value: unknown) {
     `team-${padded}`,
     `team ${padded}`,
     `team-${teamNumber}`,
-    `team ${teamNumber}`
+    `team ${teamNumber}`,
+    // Bare digits ("8", "08"): some register rows store only the number, and
+    // a bill pushed from them must still reach that team's viewers.
+    padded,
+    String(teamNumber)
   ]));
 }
 
