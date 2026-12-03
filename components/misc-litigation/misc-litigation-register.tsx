@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Download, Filter, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Filter, Pencil, Plus, ReceiptText, RotateCcw, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx-js-style";
 import { filterOptionHighlightClass, useFilterMenuKeys } from "@/components/shared/filter-menu-keys";
@@ -21,8 +21,67 @@ type MiscRow = {
 
 const apiPath = "/api/misc-litigation";
 const taskNatureOptions = ["Legal Notice", "Legal Notice Reply", "Recovery Suit", "Civil Suit", "Arbitration", "Trial-GST"];
-const statusOptions = ["Open", "In Progress", "Closed"];
+const statusOptions = ["Open", "In Progress", "Filed", "Closed"];
 const billingOptions = ["Yes", "No"];
+const billingTeamOptions = ["Team 01", "Team 02", "Team 03", "Team 04", "Team 05", "Team 06", "Team 07", "Team 08"];
+const voucherTypeOptions = ["Proforma Invoice", "Tax Invoice", "Debit Note", "Credit Note"];
+const gstinStateByCode: Record<string, string> = {
+  "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand",
+  "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim",
+  "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura", "17": "Meghalaya",
+  "18": "Assam", "19": "West Bengal", "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh",
+  "24": "Gujarat", "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "29": "Karnataka",
+  "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
+  "35": "Andaman and Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory"
+};
+
+function stateFromGstin(value: unknown) {
+  return gstinStateByCode[String(value ?? "").trim().slice(0, 2)] ?? "";
+}
+
+function normalizeGstin(value: unknown) {
+  return String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function normalizeClientName(value: unknown) {
+  return String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+type ClientRegisterRow = Record<string, string>;
+
+function getClientEmails(rows: ClientRegisterRow[]) {
+  const emails: string[] = [];
+  for (const row of rows) {
+    for (const part of String(row?.["Email ID"] ?? "").split(/[,;\s]+/)) {
+      const email = part.trim();
+      if (email.includes("@") && !emails.includes(email)) {
+        emails.push(email);
+      }
+    }
+  }
+  return emails;
+}
+
+// Mirrors the Litigation push-to-billing draft: same fields, same mandatory
+// GSTIN and POC Email, and the same Draft record sent to /api/billing.
+type BillDraft = {
+  client: string;
+  description: string;
+  group_name: string;
+  gstin: string;
+  include_ope_in_fees: string;
+  ope: string;
+  ope_remarks: string;
+  owner_team: string;
+  place_of_supply: string;
+  poc_email: string;
+  poc_email_options: string[];
+  professional_fee: string;
+  remarks: string;
+  rowId: string;
+  rowLabel: string;
+  voucher_type: string;
+};
 const columnHeads: Array<{ key: keyof MiscRow; label: string; width: string }> = [
   { key: "name", label: "Name", width: "minmax(11rem,1.4fr)" },
   { key: "task_nature", label: "Task Nature", width: "minmax(9.5rem,1fr)" },
@@ -331,6 +390,12 @@ export function MiscLitigationRegister() {
   const [openFilterKey, setOpenFilterKey] = useState<keyof MiscRow | "">("");
   // "" = closed, "new" = add form, otherwise the row id being edited.
   const [formRowId, setFormRowId] = useState("");
+  const [billDraft, setBillDraft] = useState<BillDraft | null>(null);
+  const [isSavingBill, setIsSavingBill] = useState(false);
+  const [billMessage, setBillMessage] = useState("");
+  const [billErrorsVisible, setBillErrorsVisible] = useState(false);
+  const myTeamRef = useRef("");
+  const clientRowsRef = useRef<ClientRegisterRow[] | null>(null);
   const rowsRef = useRef<MiscRow[]>([]);
   rowsRef.current = rows;
   // One in-flight save per row keeps quick edits from overwriting each other.
@@ -352,7 +417,173 @@ export function MiscLitigationRegister() {
         setIsLoading(false);
       }
     })();
+    // The creator's own team prefills the bill's Team, same idea as the
+    // Litigation push carrying the row's team.
+    void fetch("/api/me", { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((me: { team?: string } | null) => {
+        if (me?.team) {
+          myTeamRef.current = String(me.team);
+        }
+      })
+      .catch(() => undefined);
   }, []);
+
+  async function loadClientRows() {
+    if (clientRowsRef.current) {
+      return clientRowsRef.current;
+    }
+    try {
+      const response = await fetch("/api/client-records/managed", { cache: "no-store" });
+      const result = (await response.json().catch(() => null)) as { rows?: ClientRegisterRow[] } | null;
+      clientRowsRef.current = response.ok ? result?.rows ?? [] : [];
+    } catch {
+      clientRowsRef.current = [];
+    }
+    return clientRowsRef.current;
+  }
+
+  /** Same matching as Litigation: GSTIN first, then exact client name. */
+  async function findBillingClients(gstin: string, clientName: string) {
+    const normalizedGstin = normalizeGstin(gstin);
+    const normalizedName = normalizeClientName(clientName);
+    if (!normalizedGstin && !normalizedName) {
+      return [];
+    }
+    const clientRows = await loadClientRows();
+    const matchedByGstin = normalizedGstin
+      ? clientRows.filter((row) => normalizeGstin(row["GSTIN/UIN"]) === normalizedGstin)
+      : [];
+    if (matchedByGstin.length > 0) {
+      return matchedByGstin;
+    }
+    return normalizedName ? clientRows.filter((row) => normalizeClientName(row.Particulars) === normalizedName) : [];
+  }
+
+  async function openBillDraft(row: MiscRow) {
+    if (!canEditRegister) {
+      setMessage(viewOnlyRegisterMessage);
+      return;
+    }
+    if (row.billing.trim().toLowerCase() === "yes") {
+      setMessage(`${row.name.trim() || "This row"} is already marked as billed.`);
+      return;
+    }
+    const rowLabel = row.name.trim() || "Misc Litigation row";
+    const description = `Professional Fees for ${row.task_nature.trim() || "Misc Litigation matter"}${
+      row.name.trim() ? ` in the matter of ${row.name.trim()}` : ""
+    }${row.forum.trim() ? ` before ${row.forum.trim()}` : ""}`;
+
+    setBillMessage("");
+    setBillErrorsVisible(false);
+    setBillDraft({
+      client: row.name.trim(),
+      description,
+      group_name: "",
+      gstin: "",
+      include_ope_in_fees: "No",
+      ope: "",
+      ope_remarks: "",
+      owner_team: myTeamRef.current,
+      place_of_supply: "",
+      poc_email: "",
+      poc_email_options: [],
+      professional_fee: row.fees.trim(),
+      remarks: "",
+      rowId: row.id,
+      rowLabel,
+      voucher_type: "Proforma Invoice"
+    });
+
+    const matched = await findBillingClients("", row.name);
+    if (matched.length > 0) {
+      const emails = getClientEmails(matched);
+      const matchedGstin = String(matched[0]["GSTIN/UIN"] ?? "").trim();
+      setBillDraft((current) => {
+        if (!current || current.rowId !== row.id) {
+          return current;
+        }
+        const nextGstin = current.gstin || matchedGstin;
+        return {
+          ...current,
+          client: String(matched[0].Particulars ?? "").trim() || current.client,
+          group_name: String(matched[0].Group ?? "").trim() || current.group_name,
+          gstin: nextGstin,
+          place_of_supply: current.place_of_supply || stateFromGstin(nextGstin),
+          poc_email: emails[0] ?? current.poc_email,
+          poc_email_options: emails
+        };
+      });
+    }
+  }
+
+  function updateBillDraft(field: keyof BillDraft, value: string) {
+    setBillDraft((current) => (current ? { ...current, [field]: value } : current));
+  }
+
+  function updateBillGstin(value: string) {
+    setBillDraft((current) =>
+      current ? { ...current, gstin: value, place_of_supply: stateFromGstin(value) || current.place_of_supply } : current
+    );
+  }
+
+  async function saveBillDraft() {
+    if (!billDraft || isSavingBill) {
+      return;
+    }
+    if (!billDraft.gstin.trim() || !billDraft.poc_email.trim()) {
+      setBillErrorsVisible(true);
+      setBillMessage("GSTIN and POC Email are mandatory before creating the bill.");
+      return;
+    }
+    setBillErrorsVisible(false);
+    setIsSavingBill(true);
+    setBillMessage("Creating billing record...");
+    try {
+      const response = await fetch("/api/billing", {
+        body: JSON.stringify({
+          record: {
+            amount: billDraft.professional_fee,
+            billing_status: "Draft",
+            cgst: 0,
+            client: billDraft.client,
+            description: billDraft.description,
+            group_name: billDraft.group_name,
+            gstin: billDraft.gstin,
+            igst: 0,
+            include_ope_in_fees: billDraft.include_ope_in_fees,
+            ope: billDraft.ope,
+            ope_remarks: billDraft.ope_remarks,
+            owner_team: billDraft.owner_team,
+            place_of_supply: billDraft.place_of_supply,
+            poc_email: billDraft.poc_email,
+            remarks: billDraft.remarks,
+            sgst: 0,
+            source_module: "misc_litigation",
+            task_code: "",
+            voucher_type: billDraft.voucher_type
+          }
+        }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST"
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string; record?: { id?: string } };
+      if (!response.ok || !result.record?.id) {
+        setBillMessage(result.error ?? "Could not create billing record.");
+        setIsSavingBill(false);
+        return;
+      }
+      // Mark the register row as billed, like Litigation stamps its row.
+      updateCell(billDraft.rowId, "billing", "Yes");
+      saveRow(billDraft.rowId);
+      setMessage(`Billing record created for ${billDraft.rowLabel}.`);
+      setBillDraft(null);
+      setIsSavingBill(false);
+    } catch (error) {
+      setBillMessage(error instanceof Error ? error.message : "Could not create billing record.");
+      setIsSavingBill(false);
+    }
+  }
 
   /** Saves the Add/Edit form; returns an error message, or "" on success. */
   async function saveForm(form: RowFields) {
@@ -494,7 +725,7 @@ export function MiscLitigationRegister() {
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, query, sortKey, sortDir, columnFilters]);
-  const gridTemplate = `${columnHeads.map((column) => column.width).join(" ")} 4.5rem`;
+  const gridTemplate = `${columnHeads.map((column) => column.width).join(" ")} 7rem`;
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -652,6 +883,16 @@ export function MiscLitigationRegister() {
                   >
                     <Pencil className="size-3.5" />
                   </button>
+                  <button
+                    aria-label={`Create bill for ${row.name || "row"}`}
+                    className="inline-flex size-7 items-center justify-center rounded border border-lime-200 text-lime-700 transition hover:bg-lime-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={!canEditRegister || row.billing.trim().toLowerCase() === "yes"}
+                    onClick={() => void openBillDraft(row)}
+                    title={row.billing.trim().toLowerCase() === "yes" ? "Already billed (Billing = Yes)" : "Create billing record"}
+                    type="button"
+                  >
+                    <ReceiptText className="size-3.5" />
+                  </button>
                   {canDeleteRegister ? (
                     <button
                       aria-label={`Delete ${row.name || "row"}`}
@@ -693,6 +934,120 @@ export function MiscLitigationRegister() {
           onSave={saveForm}
           title={formRowId === "new" ? "Add Misc Litigation row" : "Edit Misc Litigation row"}
         />
+      ) : null}
+
+      {billDraft ? (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-4">
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <header className="flex items-center justify-between border-b border-slate-200 px-5 py-3">
+              <h2 className="text-base font-black text-slate-950">Create billing record — {billDraft.rowLabel}</h2>
+              <button className="rounded-lg p-1 text-slate-500 hover:bg-slate-100" onClick={() => setBillDraft(null)} type="button">
+                <X className="size-4" />
+              </button>
+            </header>
+            <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto p-5 sm:grid-cols-2">
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                Client
+                <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("client", event.target.value)} value={billDraft.client} />
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                Group
+                <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("group_name", event.target.value)} value={billDraft.group_name} />
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                GSTIN *
+                <input
+                  className={`${formControlClass} mt-1 normal-case ${billErrorsVisible && !billDraft.gstin.trim() ? "border-rose-400" : ""}`}
+                  onChange={(event) => updateBillGstin(event.target.value)}
+                  placeholder="Mandatory"
+                  value={billDraft.gstin}
+                />
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                POC Email *
+                <input
+                  className={`${formControlClass} mt-1 normal-case ${billErrorsVisible && !billDraft.poc_email.trim() ? "border-rose-400" : ""}`}
+                  list="misc-bill-poc-emails"
+                  onChange={(event) => updateBillDraft("poc_email", event.target.value)}
+                  placeholder="Mandatory"
+                  value={billDraft.poc_email}
+                />
+                <datalist id="misc-bill-poc-emails">
+                  {billDraft.poc_email_options.map((email) => (
+                    <option key={email} value={email} />
+                  ))}
+                </datalist>
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                Place of Supply
+                <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("place_of_supply", event.target.value)} value={billDraft.place_of_supply} />
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                Team
+                <select className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("owner_team", event.target.value)} value={billDraft.owner_team}>
+                  <option value="">Select</option>
+                  {billingTeamOptions.map((option) => (
+                    <option key={option} value={option}>{option}</option>
+                  ))}
+                  {billDraft.owner_team && !billingTeamOptions.includes(billDraft.owner_team) ? (
+                    <option value={billDraft.owner_team}>{billDraft.owner_team}</option>
+                  ) : null}
+                </select>
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                Voucher Type
+                <select className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("voucher_type", event.target.value)} value={billDraft.voucher_type}>
+                  {voucherTypeOptions.map((option) => (
+                    <option key={option} value={option}>{option}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                Professional Fee
+                <input className={`${formControlClass} mt-1 normal-case`} inputMode="decimal" onChange={(event) => updateBillDraft("professional_fee", event.target.value)} value={billDraft.professional_fee} />
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                OPE
+                <input className={`${formControlClass} mt-1 normal-case`} inputMode="decimal" onChange={(event) => updateBillDraft("ope", event.target.value)} value={billDraft.ope} />
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500">
+                Include OPE in Fees
+                <select className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("include_ope_in_fees", event.target.value)} value={billDraft.include_ope_in_fees}>
+                  <option value="No">No</option>
+                  <option value="Yes">Yes</option>
+                </select>
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500 sm:col-span-2">
+                OPE Remarks
+                <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("ope_remarks", event.target.value)} value={billDraft.ope_remarks} />
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500 sm:col-span-2">
+                Matter Description
+                <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("description", event.target.value)} value={billDraft.description} />
+              </label>
+              <label className="text-xs font-black uppercase tracking-wide text-slate-500 sm:col-span-2">
+                Remarks
+                <input className={`${formControlClass} mt-1 normal-case`} onChange={(event) => updateBillDraft("remarks", event.target.value)} value={billDraft.remarks} />
+              </label>
+            </div>
+            {billMessage ? (
+              <p className="border-t border-amber-100 bg-amber-50 px-5 py-2 text-sm font-bold text-amber-800">{billMessage}</p>
+            ) : null}
+            <footer className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3">
+              <button className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50" onClick={() => setBillDraft(null)} type="button">
+                Cancel
+              </button>
+              <button
+                className="rounded-xl bg-navy-700 px-4 py-2 text-sm font-black text-white hover:bg-navy-800 disabled:opacity-50"
+                disabled={isSavingBill}
+                onClick={() => void saveBillDraft()}
+                type="button"
+              >
+                {isSavingBill ? "Creating..." : "Create bill"}
+              </button>
+            </footer>
+          </div>
+        </div>
       ) : null}
     </section>
   );
