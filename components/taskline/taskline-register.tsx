@@ -3390,7 +3390,9 @@ const TaskLineCell = memo(function TaskLineCell({
       <input
         className="h-7 w-full rounded-md border border-transparent bg-transparent px-1.5 text-xs font-semibold text-slate-700 outline-none hover:border-slate-200 hover:bg-white focus:border-rose-300 focus:bg-white focus:ring-2 focus:ring-rose-100"
         onChange={(event) => onChange(event.target.value)}
-        type={column.type === "number" || column.type === "money" ? "number" : "text"}
+        // Total Agreed Fee takes free text too ("25000 + GST", "per hearing");
+        // sorting still reads the number out of whatever is typed.
+        type={column.key === "total_agreed_fee" ? "text" : column.type === "number" || column.type === "money" ? "number" : "text"}
         value={row[column.key] ?? ""}
       />
     </td>
@@ -3780,7 +3782,7 @@ function TaskLineForm({
           <input
             className={formControlClass}
             onChange={(event) => onChange(column.key, event.target.value)}
-            type={column.type === "number" || column.type === "money" ? "number" : "text"}
+            type={column.key === "total_agreed_fee" ? "text" : column.type === "number" || column.type === "money" ? "number" : "text"}
             value={currentValue}
           />
         )}
