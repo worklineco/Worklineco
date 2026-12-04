@@ -2750,6 +2750,17 @@ function normalizeColumnLayout(layout: Partial<ColumnLayout>): ColumnLayout {
       }
     }
 
+    // Saved layouts predate this column; land it beside ARN of First Appeal
+    // instead of at the far right end of the table.
+    if (key === "Acknowledgment No.") {
+      const arnIndex = order.indexOf("ARN of First Appeal");
+
+      if (arnIndex >= 0) {
+        order.splice(arnIndex + 1, 0, key);
+        return;
+      }
+    }
+
     order.push(key);
   });
   const hiddenColumnKeys = Array.isArray(layout.hiddenColumnKeys)
