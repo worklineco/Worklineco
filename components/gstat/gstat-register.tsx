@@ -97,6 +97,7 @@ const baseColumns: Column[] = [
   "Document Link",
   "Remark",
   "ARN of First Appeal",
+  "Acknowledgment No.",
   "EL status",
   "GSTAT Login ID",
   "GSTAT Login Password",
@@ -158,6 +159,7 @@ const columnWidths: Record<string, number> = {
   "Document Link": 132,
   "Remark": 174,
   "ARN of First Appeal": 160,
+  "Acknowledgment No.": 150,
   "EL status": 92,
   "GSTAT Login ID": 132,
   "GSTAT Login Password": 142,
@@ -170,6 +172,9 @@ const requiredBlankCheckColumns = baseColumns.filter(
   (column) =>
     column.key !== "Sno" &&
     column.key !== "NTBD Reason" &&
+    // The acknowledgment arrives only once the appeal is filed, so a blank
+    // here is normal and never flagged.
+    column.key !== "Acknowledgment No." &&
     baseColumns.findIndex((item) => item.key === column.key) <=
       baseColumns.findIndex((item) => item.key === "GSTAT Login Password")
 );
