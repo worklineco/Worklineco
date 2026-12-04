@@ -2763,6 +2763,19 @@ function normalizeColumnLayout(layout: Partial<ColumnLayout>): ColumnLayout {
 
     order.push(key);
   });
+  // Layouts saved while Acknowledgment No. sat auto-appended at the far right
+  // keep it stranded there; pull it back next to ARN of First Appeal. Only
+  // the last-column position is treated as unplaced, so a deliberate drag
+  // anywhere else sticks.
+  const ackIndex = order.indexOf("Acknowledgment No.");
+  if (ackIndex >= 0 && ackIndex === order.length - 1) {
+    const arnIndex = order.indexOf("ARN of First Appeal");
+
+    if (arnIndex >= 0 && ackIndex !== arnIndex + 1) {
+      order.splice(ackIndex, 1);
+      order.splice(order.indexOf("ARN of First Appeal") + 1, 0, "Acknowledgment No.");
+    }
+  }
   const hiddenColumnKeys = Array.isArray(layout.hiddenColumnKeys)
     ? layout.hiddenColumnKeys.filter((key) => knownColumnKeys.has(key))
     : [];
