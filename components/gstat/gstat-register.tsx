@@ -311,7 +311,10 @@ const demandEditorGroups = [
 ];
 const dateFields = new Set(["Next Hearing Date", "Due Date"]);
 
-const initialRows = createEmptyRows(12);
+// An empty register stays empty (no placeholder sheet): team-scoped users
+// with no GSTAT matters saw 12 blank "Required" rows otherwise. New rows
+// come from the Add button.
+const initialRows = createEmptyRows(0);
 
 export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }) {
   const { canEditRegisterRef } = useRegisterEditAccess();
