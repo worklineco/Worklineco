@@ -1035,7 +1035,10 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
         const existing = findMatchingGstatImportRow(rows, row);
 
         if (!existing) {
-          return [row];
+          // No row matches this Task Code (for example after the register was
+          // cleared), so import it as a new row instead of letting the server
+          // skip it.
+          return importAction === "Delete" ? [] : [{ ...row, import_action: "Add" }];
         }
 
         const targetRow = {
@@ -3815,12 +3818,17 @@ function GstatMenuItem({
 }
 
 function findHeaderRow(rawRows: Array<Array<string | number>>) {
+  // Exported sheets label the Sno column "Task Code", so accept either name
+  // (and fall back to the Import Action column itself) when locating headers.
+  const headerCellNames = new Set(["sno", "taskcode", "importaction"]);
   const headerIndex = rawRows.findIndex((row) =>
-    row.some((value) => String(value).trim().toLowerCase() === "sno")
+    row.some((value) => headerCellNames.has(normalizeHeader(String(value))))
   );
 
   if (headerIndex === -1) {
-    throw new Error("Could not find the GSTAT header row. Please make sure the Excel file has a Sno column.");
+    throw new Error(
+      "Could not find the GSTAT header row. Please make sure the Excel file has a Task Code (Sno) column."
+    );
   }
 
   return headerIndex;
@@ -3853,8 +3861,19 @@ function createGstatImportHeaderMap(firstHeaderRow: string[], secondHeaderRow: s
   return headerMap;
 }
 
+// Alternate spellings seen in older exports and hand-edited sheets, keyed by
+// column key, listed as normalizeHeader() output.
+const importHeaderAliases: Record<string, string[]> = {
+  "Acknowledgment No.": ["acknowledgementno", "acknowledgmentnumber", "acknowledgementnumber"]
+};
+
 function getColumnImportSourceIndex(headerMap: Map<string, number>, column: Column) {
-  return headerMap.get(normalizeHeader(column.key)) ?? headerMap.get(normalizeHeader(column.label));
+  const aliasIndex = (importHeaderAliases[column.key] ?? []).reduce<number | undefined>(
+    (found, alias) => found ?? headerMap.get(alias),
+    undefined
+  );
+
+  return headerMap.get(normalizeHeader(column.key)) ?? headerMap.get(normalizeHeader(column.label)) ?? aliasIndex;
 }
 
 function normalizeImportAction(value: unknown) {
