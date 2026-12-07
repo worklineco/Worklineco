@@ -1611,7 +1611,7 @@ async function loadTaskLineRecords(admin: ReturnType<typeof createAdminClient>, 
 
   const batchQuery = (from: number) => admin
     .from("tasks")
-    .select("id,custom_values")
+    .select("id,custom_values,created_at")
     .eq("organisation_id", organisationId)
     .in("custom_values->>workline_module", modulesForRegister(registerKey))
     // The unique id tiebreaker keeps page boundaries stable across batches -
