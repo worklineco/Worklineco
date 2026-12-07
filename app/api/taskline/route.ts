@@ -1957,6 +1957,9 @@ function auditValue(record: TaskRecord) {
 function formatRecord(record: TaskRecord): TaskLineRow {
   return {
     __id: record.id,
+    // When the row was first posted to the register (ISO timestamp). Read-only
+    // metadata for the UI/exports; save paths keep only taskLineColumns keys.
+    __posted_at: text(record.created_at),
     ...cleanRecord(record.custom_values?.taskline_data ?? {}),
     register_name: registerLabelForModule(record.custom_values?.workline_module)
   };
