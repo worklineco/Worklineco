@@ -55,3 +55,19 @@ export function teamIsAllowed(team: unknown, allowedTeams: string[]) {
 export function userHasTeam(user: TeamMetadata | null | undefined, team: unknown) {
   return teamIsAllowed(team, readUserTeams(user));
 }
+
+/**
+ * GSTAT-only visibility link: Team 08 members also see (and can work on)
+ * Team 05's GSTAT rows. One way - Team 05 members are unchanged. Used by the
+ * GSTAT routes when building their team scope; every other module keeps the
+ * user's own teams.
+ */
+export function gstatVisibleTeams(teams: string[]) {
+  const keys = new Set(teams.map(normalizeTeam));
+
+  if (keys.has(normalizeTeam("Team 08")) && !keys.has(normalizeTeam("Team 05"))) {
+    return [...teams, "Team 05"];
+  }
+
+  return teams;
+}
