@@ -2,7 +2,7 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { readUserTeams, teamIsAllowed } from "@/lib/user-teams";
+import { gstatVisibleTeams, readUserTeams, teamIsAllowed } from "@/lib/user-teams";
 
 type CookieToSet = { name: string; options: CookieOptions; value: string };
 type TrashRow = {
@@ -167,7 +167,7 @@ function getAccessScope(user: { app_metadata?: Record<string, unknown>; user_met
 
   return {
     isPartner: role === "partner",
-    teams: readUserTeams(user)
+    teams: gstatVisibleTeams(readUserTeams(user))
   };
 }
 
