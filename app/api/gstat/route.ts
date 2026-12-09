@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { isViewOnlyRegisterUser, viewOnlyRegisterResponse } from "@/lib/register-access";
-import { readPrimaryTeam, readUserTeams, teamIsAllowed } from "@/lib/user-teams";
+import { gstatVisibleTeams, readPrimaryTeam, readUserTeams, teamIsAllowed } from "@/lib/user-teams";
 
 type CookieToSet = { name: string; options: CookieOptions; value: string };
 type AppealRow = {
@@ -746,7 +746,7 @@ function markBillRaised<T extends AppealRow>(rows: T[], billRaisedAppealIds: Set
 function getAccessScope(user: { app_metadata?: Record<string, unknown>; user_metadata?: Record<string, unknown> }): AccessScope {
   const role = String(user.user_metadata?.role ?? "").trim().toLowerCase();
   const team = readPrimaryTeam(user);
-  const teams = readUserTeams(user);
+  const teams = gstatVisibleTeams(readUserTeams(user));
 
   return {
     isPartner: role === "partner",
