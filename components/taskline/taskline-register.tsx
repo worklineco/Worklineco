@@ -3761,16 +3761,12 @@ function TaskLineForm({
             value={currentValue}
           />
         ) : column.key === "billing_status" ? (
-          draft.billable === "Yes" ? (
-            <TaskLineSearchableSelect
-              onChange={(value) => onChange(column.key, value)}
-              options={["No", "Yes"]}
-              placeholder="Select"
-              value={currentValue || "No"}
-            />
-          ) : (
-            <input className={`${formControlClass} cursor-not-allowed bg-slate-50 text-slate-600`} readOnly title="NA for non-billable / retainership tasks" value="NA" />
-          )
+          <input
+            className={formControlClass}
+            onChange={(event) => onChange(column.key, event.target.value)}
+            placeholder="e.g. To be Billed, Billed, Partially Billed, On Hold, NA"
+            value={currentValue}
+          />
         ) : column.type === "select" ? (
           <TaskLineSearchableSelect
             onChange={(value) => onChange(column.key, value)}
