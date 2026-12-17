@@ -3,6 +3,7 @@ import "./globals.css";
 import { AppShell } from "@/components/layout/app-shell";
 import { FeedbackButton } from "@/components/feedback-button";
 import { GlobalEscapeCloser } from "@/components/layout/global-escape-closer";
+import { GlobalUndo } from "@/components/shared/undo";
 
 export const metadata: Metadata = {
   title: "WorkLine Co",
@@ -18,6 +19,7 @@ export default function RootLayout({
     <html lang="en">
       <body>
         <GlobalEscapeCloser />
+        <GlobalUndo />
         <AppShell>{children}</AppShell>
         <FeedbackButton />
       </body>
