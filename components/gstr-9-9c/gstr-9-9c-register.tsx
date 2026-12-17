@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ChevronDown, FileSpreadsheet, Filter, Plus, Search,
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ViewOnlyAccessDialog } from "@/components/shared/view-only-access-dialog";
+import { pushUndo } from "@/components/shared/undo";
 import allocationData from "@/lib/data/gstr-9-9c-allocations-25-26.json";
 import { useRegisterEditAccess } from "@/lib/use-register-access";
 import { SearchableSelect } from "@/components/shared/searchable-select";
@@ -473,6 +474,24 @@ export function GstrNineNineCRegister({ workbook }: { workbook: GstrWorkbookData
       const result = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(result.error ?? "Could not save this cell.");
       setMessage("Saved.");
+      const undoEdit = { ...edit };
+      pushUndo({
+        label: `edit to ${undoEdit.column}`,
+        run: async () => {
+          setSourceRows((current) =>
+            current.map((row) =>
+              String(row[columnCount]) === undoEdit.rowKey
+                ? row.map((value, index) => (index === undoEdit.columnIndex ? undoEdit.original : value))
+                : row
+            )
+          );
+          await fetch("/api/gstr-9-9c", {
+            body: JSON.stringify({ column: undoEdit.column, rowKey: undoEdit.rowKey, value: undoEdit.original }),
+            headers: { "Content-Type": "application/json" },
+            method: "POST"
+          });
+        }
+      });
     } catch (error) {
       setSourceRows((current) => current.map((row) => String(row[columnCount]) === edit.rowKey ? row.map((value, index) => index === edit.columnIndex ? edit.original : value) : row));
       setMessage(error instanceof Error ? error.message : "Could not save this cell.");
