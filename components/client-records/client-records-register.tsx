@@ -25,6 +25,7 @@ import { createPortal } from "react-dom";
 import { getCached, setCached } from "@/lib/data-cache";
 import { useRegisterEditAccess, viewOnlyRegisterMessage } from "@/lib/use-register-access";
 import { ViewOnlyAccessDialog } from "@/components/shared/view-only-access-dialog";
+import { pushUndo } from "@/components/shared/undo";
 import { ClientRecordEditor } from "@/components/client-records/client-record-editor";
 import { filterOptionHighlightClass, useFilterMenuKeys } from "@/components/shared/filter-menu-keys";
 import * as XLSX from "xlsx-js-style";
@@ -532,7 +533,21 @@ export function ClientRecordsRegister() {
 
     setIsBulkDeleting(true);
     try {
-      await saveAction({ action: "delete", rowIds: ids }, `Moved ${ids.length} client record(s) to trash.`);
+      const ok = await saveAction({ action: "delete", rowIds: ids }, `Moved ${ids.length} client record(s) to trash.`);
+      if (ok) {
+        const restoreIds = [...ids];
+        pushUndo({
+          label: `delete of ${ids.length} client record${ids.length === 1 ? "" : "s"}`,
+          run: async () => {
+            await fetch("/api/client-records/managed", {
+              body: JSON.stringify({ action: "restore", rowIds: restoreIds }),
+              headers: { "Content-Type": "application/json" },
+              method: "POST"
+            });
+            await loadRows();
+          }
+        });
+      }
     } finally {
       setIsBulkDeleting(false);
     }
@@ -541,7 +556,21 @@ export function ClientRecordsRegister() {
   async function deleteRow(row: RegisterRow) {
     const name = String(row.Particulars || "this client record");
     if (!window.confirm(`Move ${name} to trash?`)) return;
-    await saveAction({ action: "delete", rowIds: [String(row.id)] }, `Moved ${name} to trash.`);
+    const restoreIds = [String(row.id)];
+    const ok = await saveAction({ action: "delete", rowIds: restoreIds }, `Moved ${name} to trash.`);
+    if (ok) {
+      pushUndo({
+        label: `delete of ${name}`,
+        run: async () => {
+          await fetch("/api/client-records/managed", {
+            body: JSON.stringify({ action: "restore", rowIds: restoreIds }),
+            headers: { "Content-Type": "application/json" },
+            method: "POST"
+          });
+          await loadRows();
+        }
+      });
+    }
   }
 
   function viewRowHistory(row: RegisterRow) {
@@ -613,6 +642,21 @@ export function ClientRecordsRegister() {
         if (result.auditLog) {
           setAuditLogs((current) => [result.auditLog!, ...current].slice(0, 50));
         }
+
+        const newId = result.row?.id ? String(result.row.id) : "";
+        if (newId) {
+          pushUndo({
+            label: `new client record ${String(currentEditor.row.Particulars || "")}`.trim(),
+            run: async () => {
+              await fetch("/api/client-records/managed", {
+                body: JSON.stringify({ action: "delete", rowIds: [newId] }),
+                headers: { "Content-Type": "application/json" },
+                method: "POST"
+              });
+              await loadRows();
+            }
+          });
+        }
       } catch (error) {
         console.error("Client record add error:", error);
         // Roll back, reopen the modal with the user's data intact, explain.
@@ -682,6 +726,22 @@ export function ClientRecordsRegister() {
       }
 
       setMessage(result.unchanged ? "No changes to save." : "Updated client record.");
+
+      if (!result.unchanged && previousRow) {
+        const restoreRow = { ...previousRow };
+        const restoreRowId = rowId;
+        pushUndo({
+          label: `edit to ${String(previousRow.Particulars || "client record")}`,
+          run: async () => {
+            await fetch("/api/client-records/managed", {
+              body: JSON.stringify({ action: "update", row: restoreRow, rowId: restoreRowId }),
+              headers: { "Content-Type": "application/json" },
+              method: "POST"
+            });
+            await loadRows();
+          }
+        });
+      }
     } catch (error) {
       console.error("Client record save error:", error);
       setRows(previousRows);
