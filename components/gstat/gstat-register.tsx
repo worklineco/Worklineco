@@ -5,6 +5,7 @@ import { getCurrentUser } from "@/lib/supabase/session";
 import { getCached, setCached } from "@/lib/data-cache";
 import { useRegisterEditAccess, viewOnlyRegisterMessage } from "@/lib/use-register-access";
 import { ViewOnlyAccessDialog } from "@/components/shared/view-only-access-dialog";
+import { pushUndo } from "@/components/shared/undo";
 import { filterOptionHighlightClass, useFilterMenuKeys } from "@/components/shared/filter-menu-keys";
 import { readPrimaryTeam, readUserTeams, teamIsAllowed } from "@/lib/user-teams";
 import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Pin, ChevronUp, Download, Expand, ExternalLink, FileSpreadsheet, FileText, Filter, History, Menu, Pencil, Plus, ReceiptText, Search, Settings2, Trash2, Upload, X } from "lucide-react";
@@ -1134,6 +1135,7 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
       return;
     }
 
+    const deletedRow = rows[rowIndex];
     const nextRows = renumberRows(
       rows.length > 1 ? rows.filter((_, index) => index !== rowIndex) : [createEmptyRow(1)]
     );
@@ -1144,7 +1146,21 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
       nextKeys.delete(getRowSelectionKey(rows[rowIndex], rowIndex));
       return nextKeys;
     });
-    await saveRowOperation("row_delete", rowIndex, `Deleted row ${rowLabel}. Audit log updated.`);
+    const ok = await saveRowOperation("row_delete", rowIndex, `Deleted row ${rowLabel}. Audit log updated.`);
+    if (ok && deletedRow) {
+      const addRow = { data: { ...deletedRow.data }, import_action: "Add", row_number: deletedRow.row_number };
+      pushUndo({
+        label: `delete of GSTAT row ${String(deletedRow.data["Entity Name"] || deletedRow.data.Sno || rowLabel)}`,
+        run: async () => {
+          await fetch("/api/gstat", {
+            body: JSON.stringify({ action: "import", rows: [addRow] }),
+            headers: { "Content-Type": "application/json" },
+            method: "POST"
+          });
+          await loadRows();
+        }
+      });
+    }
   }
 
   async function openBillingDraft(rowIndex: number, row: AppealRow) {
@@ -1305,6 +1321,7 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
     }
 
     const selectedIndexes = new Set(selectedRowIndexes);
+    const deletedRows = rows.filter((_, index) => selectedIndexes.has(index));
     const nextRows = renumberRows(
       rows.length > selectedIndexes.size
         ? rows.filter((_, index) => !selectedIndexes.has(index))
@@ -1313,13 +1330,31 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
 
     setRows(nextRows);
     setSelectedRowKeys(new Set());
-    await saveBulkDeleteOperation(selectedRowIndexes, selectedRowIndexes.length);
+    const ok = await saveBulkDeleteOperation(selectedRowIndexes, selectedRowIndexes.length);
+    if (ok && deletedRows.length) {
+      const addRows = deletedRows.map((deletedRow) => ({
+        data: { ...deletedRow.data },
+        import_action: "Add",
+        row_number: deletedRow.row_number
+      }));
+      pushUndo({
+        label: `delete of ${addRows.length} GSTAT row${addRows.length === 1 ? "" : "s"}`,
+        run: async () => {
+          await fetch("/api/gstat", {
+            body: JSON.stringify({ action: "import", rows: addRows }),
+            headers: { "Content-Type": "application/json" },
+            method: "POST"
+          });
+          await loadRows();
+        }
+      });
+    }
   }
 
   async function saveRowOperation(action: "row_delete", rowIndex: number, successMessage: string) {
     if (!canEditRegisterRef.current) {
       setMessage(viewOnlyRegisterMessage);
-      return;
+      return false;
     }
     setMessage("Deleting row...");
 
@@ -1333,20 +1368,21 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
     if (!response.ok) {
       setMessage(result.error ?? "Could not save GSTAT rows.");
       await loadRows();
-      return;
+      return false;
     }
 
     const savedRows = result.rows?.length ? normalizeRows(result.rows) : rows;
     setRows(savedRows);
     setSelectedRowKeys(new Set());
     setMessage(successMessage);
+    return true;
   }
 
   async function saveBulkDeleteOperation(rowIndexes: number[], deletedCount: number) {
     if (deletedCount > maxBulkDeleteRows) {
       setMessage(`You can delete at most ${maxBulkDeleteRows} GSTAT rows at once.`);
       await loadRows();
-      return;
+      return false;
     }
 
     setMessage(`Deleting ${deletedCount} selected row${deletedCount === 1 ? "" : "s"}...`);
@@ -1361,13 +1397,14 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
     if (!response.ok) {
       setMessage(result.error ?? "Could not delete selected GSTAT rows.");
       await loadRows();
-      return;
+      return false;
     }
 
     const savedRows = result.rows?.length ? normalizeRows(result.rows) : rows;
     setRows(savedRows);
     setSelectedRowKeys(new Set());
     setMessage(`Deleted ${deletedCount} selected row${deletedCount === 1 ? "" : "s"}. Audit log updated.`);
+    return true;
   }
 
   function openNewEditor() {
@@ -1528,6 +1565,19 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
 
     if (row.id) {
       queueCellSave(String(row.id), columnKey, nextValue);
+      const priorRow = { ...row, data: { ...row.data } };
+      const priorId = String(row.id);
+      pushUndo({
+        label: `edit to GSTAT row ${String(row.data["Entity Name"] || row.data.Sno || rowIndex + 1)}`,
+        run: async () => {
+          await fetch("/api/gstat", {
+            body: JSON.stringify({ id: priorId, row: priorRow, rowData: priorRow.data }),
+            headers: { "Content-Type": "application/json" },
+            method: "PATCH"
+          });
+          await loadRows();
+        }
+      });
     } else {
       void saveNewRowInline(row, nextData, columnKey, rowIndex);
     }
@@ -1671,6 +1721,9 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
       return;
     }
 
+    const wasNew = Boolean(editor.isNew);
+    const priorRow = { ...row, data: { ...row.data } };
+
     const optimisticRow = normalizeRow(
       {
         ...row,
@@ -1723,6 +1776,41 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
     });
     setIsSavingEditor(false);
     setMessage(`Saved row ${rowIndex + 1}. Audit log updated.`);
+
+    if (wasNew) {
+      const newId = result.row.id ? String(result.row.id) : "";
+      if (newId) {
+        pushUndo({
+          label: `new GSTAT row ${String(result.row.data?.["Entity Name"] || result.row.data?.Sno || "")}`.trim(),
+          run: async () => {
+            const listResponse = await fetch("/api/gstat", { cache: "no-store" });
+            const listResult = (await listResponse.json()) as { rows?: AppealRow[] };
+            const index = (listResult.rows ?? []).findIndex((item) => String(item.id ?? "") === newId);
+            if (index >= 0) {
+              await fetch("/api/gstat", {
+                body: JSON.stringify({ action: "row_delete", rowIndex: index }),
+                headers: { "Content-Type": "application/json" },
+                method: "POST"
+              });
+            }
+            await loadRows();
+          }
+        });
+      }
+    } else if (priorRow.id) {
+      const priorId = String(priorRow.id);
+      pushUndo({
+        label: `edit to GSTAT row ${String(priorRow.data["Entity Name"] || priorRow.data.Sno || rowIndex + 1)}`,
+        run: async () => {
+          await fetch("/api/gstat", {
+            body: JSON.stringify({ id: priorId, row: priorRow, rowData: priorRow.data }),
+            headers: { "Content-Type": "application/json" },
+            method: "PATCH"
+          });
+          await loadRows();
+        }
+      });
+    }
   }
 
   return (
