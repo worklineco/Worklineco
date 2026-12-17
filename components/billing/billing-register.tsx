@@ -8,6 +8,7 @@ import { SearchableSelect, type SelectOption } from "@/components/shared/searcha
 import { getCached, setCached } from "@/lib/data-cache";
 import { downloadImportTemplate } from "@/lib/import-template";
 import { LoadingIndicator } from "@/components/shared/loading-indicator";
+import { pushUndo } from "@/components/shared/undo";
 import * as XLSX from "xlsx-js-style";
 
 type BillingRecord = {
@@ -1061,6 +1062,18 @@ export function BillingRegister() {
       currentRecords.map((item) => (item.id === record.id ? nextRecord : item))
     );
     queueCellSave(record.id, field, rawValue);
+    const priorRecord = { ...record };
+    pushUndo({
+      label: `edit to ${record.client || record.invoice_no || "billing row"}`,
+      run: async () => {
+        await fetch("/api/billing", {
+          body: JSON.stringify({ record: priorRecord }),
+          headers: { "Content-Type": "application/json" },
+          method: "POST"
+        });
+        await loadBilling();
+      }
+    });
   }
 
   async function saveRecord(record: BillingRecord) {
@@ -1103,6 +1116,27 @@ export function BillingRegister() {
     setSelectedRecordId((current) => (current === record.id ? null : current));
     setMessage("Billing row moved to trash.");
     void loadBillingActivity();
+    const deletedId = String(record.id);
+    const deletedLabel = record.client || record.invoice_no || "billing row";
+    pushUndo({
+      label: `delete of ${deletedLabel}`,
+      run: async () => {
+        const trashResponse = await fetch("/api/billing?scope=activity", { cache: "no-store" });
+        const trashResult = (await trashResponse.json()) as { trashRecords?: TrashRecord[] };
+        const match = (trashResult.trashRecords ?? []).find(
+          (item) => String(item.original_billing_id ?? "") === deletedId
+        );
+        if (match) {
+          await fetch("/api/billing", {
+            body: JSON.stringify({ action: "restore", trashId: match.id }),
+            headers: { "Content-Type": "application/json" },
+            method: "POST"
+          });
+        }
+        await loadBilling();
+        void loadBillingActivity();
+      }
+    });
   }
 
   async function saveEditDraft() {
@@ -1133,6 +1167,20 @@ export function BillingRegister() {
       setRecords((currentRecords) =>
         currentRecords.map((item) => (item.id === saved.id ? saved : item))
       );
+      if (previous) {
+        const priorRecord = { ...previous };
+        pushUndo({
+          label: `edit to ${previous.client || previous.invoice_no || "billing row"}`,
+          run: async () => {
+            await fetch("/api/billing", {
+              body: JSON.stringify({ record: priorRecord }),
+              headers: { "Content-Type": "application/json" },
+              method: "POST"
+            });
+            await loadBilling();
+          }
+        });
+      }
     } catch (error) {
       if (previous) {
         setRecords((currentRecords) =>
