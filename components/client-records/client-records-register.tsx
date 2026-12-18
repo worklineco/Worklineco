@@ -110,6 +110,10 @@ export function ClientRecordsRegister() {
   const { canEditRegisterRef } = useRegisterEditAccess();
   const [isViewOnlyDialogOpen, setIsViewOnlyDialogOpen] = useState(false);
   const [rows, setRows] = useState<RegisterRow[]>([]);
+  // Rows kept on screen while you edit them, so a saved change that no longer
+  // matches an active filter does not make the row vanish out from under you.
+  // Cleared whenever the filters/search/sort change or the data reloads.
+  const [stickyRowIds, setStickyRowIds] = useState<Set<string>>(() => new Set());
   const [trashRows, setTrashRows] = useState<RegisterRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [message, setMessage] = useState("");
@@ -168,6 +172,9 @@ export function ClientRecordsRegister() {
   const filteredRows = useMemo<RegisterRow[]>(() => {
     const searchValue = search.trim().toLowerCase();
     let nextRows = visibleRows.filter((row) => {
+      // A row just edited stays visible even when its new value no longer
+      // matches the active filter, until the filter is changed or data reloads.
+      if (stickyRowIds.has(String(row.id))) return true;
       const matchesSearch =
         !searchValue ||
         columns.some((column) => String(row[column] ?? "").toLowerCase().includes(searchValue));
@@ -194,7 +201,14 @@ export function ClientRecordsRegister() {
     }
 
     return nextRows;
-  }, [columnFilters, search, sortState, valueFilters, visibleRows]);
+  }, [columnFilters, search, sortState, valueFilters, visibleRows, stickyRowIds]);
+  useEffect(() => {
+    // Changing any filter, the search, or the sort re-queries the view, so the
+    // "keep visible while editing" pins are dropped and the new filter applies
+    // cleanly.
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columnFilters, search, sortState, valueFilters]);
   const pageCount = Math.max(1, Math.ceil(filteredRows.length / clientPageSize));
   const pagedRows = useMemo(() => {
     const start = (tablePage - 1) * clientPageSize;
@@ -213,6 +227,7 @@ export function ClientRecordsRegister() {
   }, [pageCount]);
 
   async function loadRows() {
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
     const cached = !dataHydratedRef.current
       ? getCached<{ auditLogs?: AuditLog[]; rows?: RegisterRow[]; trashRows?: RegisterRow[] }>("client-records")
       : undefined;
@@ -618,6 +633,8 @@ export function ClientRecordsRegister() {
       setCached("client-records", { rows: optimisticRows, trashRows });
       setEditor(null);
       showToast("Saved");
+      // Keep the new row on screen even if it does not match an active filter.
+      setStickyRowIds((current) => new Set(current).add(tempId));
 
       try {
         const response = await fetch("/api/client-records/managed", {
@@ -645,6 +662,9 @@ export function ClientRecordsRegister() {
 
         const newId = result.row?.id ? String(result.row.id) : "";
         if (newId) {
+          // The optimistic row's temp id is swapped for the real one; re-pin so
+          // the new row stays visible under an active filter.
+          setStickyRowIds((current) => new Set(current).add(newId));
           pushUndo({
             label: `new client record ${String(currentEditor.row.Particulars || "")}`.trim(),
             run: async () => {
@@ -691,6 +711,9 @@ export function ClientRecordsRegister() {
     setCached("client-records", { rows: optimisticRows, trashRows });
     setEditor(null);
     showToast("Saved");
+    // Keep this row on screen after the edit, even if its new value no longer
+    // matches an active filter, until the filter is changed.
+    setStickyRowIds((current) => (current.has(rowId) ? current : new Set(current).add(rowId)));
 
     try {
       const response = await fetch("/api/client-records/managed", {
