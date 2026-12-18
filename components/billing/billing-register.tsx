@@ -349,6 +349,10 @@ export function BillingRegister() {
   const [matters, setMatters] = useState<GstatMatter[]>([]);
   const [message, setMessage] = useState("");
   const [records, setRecords] = useState<BillingRecord[]>([]);
+  // Rows kept on screen while you edit them, so a cell edit that no longer
+  // matches an active filter does not make the row vanish out from under you.
+  // Cleared whenever the filters/search/sort change or the data reloads.
+  const [stickyRowIds, setStickyRowIds] = useState<Set<string>>(() => new Set());
   // Background-save machinery: saves run per row, chained one after another,
   // while every cell shows its new value instantly. pendingCellEdits keeps
   // the edits not yet confirmed so a server merge never wipes a newer value.
@@ -504,7 +508,7 @@ export function BillingRegister() {
     [visibleBillingColumns]
   );
   const filteredRecords = useMemo(() => {
-    return records.filter((record) => recordMatchesFilters(record)).sort((first, second) => {
+    return records.filter((record) => (record.id && stickyRowIds.has(String(record.id))) || recordMatchesFilters(record)).sort((first, second) => {
       if (!sort) return 0;
       const column = billingColumnByKey.get(String(sort.field));
       if (!column || column.field === "actions") return 0;
@@ -524,7 +528,14 @@ export function BillingRegister() {
       }
       return sort.direction === "asc" ? compared : -compared;
     });
-  }, [recordMatchesFilters, sort, matters, records]);
+  }, [recordMatchesFilters, sort, matters, records, stickyRowIds]);
+  useEffect(() => {
+    // Changing any filter, the search, or the sort re-queries the view, so the
+    // "keep visible while editing" pins are dropped and the new filter applies
+    // cleanly.
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters, columnFilters, valueFilters, showMarkedForReviewOnly, sort]);
   function applyValueFilter(values: string[] | undefined) {
     if (!filterMenu) return;
     const field = String(filterMenu.column.field);
@@ -693,6 +704,7 @@ export function BillingRegister() {
   }
 
   async function loadBilling() {
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
     const cached = !dataHydratedRef.current
       ? getCached<{ access?: AccessScope; masters?: Record<string, string[]>; matters?: GstatMatter[]; records?: BillingRecord[] }>("billing")
       : undefined;
@@ -750,6 +762,7 @@ export function BillingRegister() {
   }
 
   async function loadFullBilling() {
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
     setIsFullTableLoading(true);
 
     try {
@@ -911,6 +924,9 @@ export function BillingRegister() {
     setRecords((currentRecords) =>
       currentRecords.map((item) => (item.id === recordId ? nextRecord : item))
     );
+    // Keep this row on screen while it is being edited, even if its new value
+    // no longer matches an active filter.
+    setStickyRowIds((current) => (current.has(String(recordId)) ? current : new Set(current).add(String(recordId))));
     queueCellSave(recordId, field, rawValue);
   }
 
@@ -1061,6 +1077,9 @@ export function BillingRegister() {
     setRecords((currentRecords) =>
       currentRecords.map((item) => (item.id === record.id ? nextRecord : item))
     );
+    // Keep this row on screen while it is being edited, even if its new value
+    // no longer matches an active filter.
+    setStickyRowIds((current) => (current.has(String(record.id)) ? current : new Set(current).add(String(record.id))));
     queueCellSave(record.id, field, rawValue);
     const priorRecord = { ...record };
     pushUndo({
