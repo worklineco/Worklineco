@@ -9,6 +9,7 @@ import { filterOptionHighlightClass, useFilterMenuKeys } from "@/components/shar
 import * as XLSX from "xlsx-js-style";
 import { clearCached, getCached, setCached } from "@/lib/data-cache";
 import { downloadImportTemplate } from "@/lib/import-template";
+import { pushUndo } from "@/components/shared/undo";
 import { LoadingIndicator } from "@/components/shared/loading-indicator";
 import { downloadTaskEngagementLetter, pickTeam03FormatId } from "@/lib/engagement-letters";
 import { useRegisterEditAccess, viewOnlyRegisterMessage as sharedViewOnlyRegisterMessage } from "@/lib/use-register-access";
@@ -1556,6 +1557,32 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
       }
       const reconciledRow = { ...serverRecord, ...localEdits, __id: serverRecord.__id };
       setRows((current) => current.map((row) => (row.__id === tempId ? reconciledRow : row)));
+      const undoApiPath = taskLineApiPath;
+      if (savedEditingRowId && snapshot) {
+        const priorRow = { ...snapshot };
+        pushUndo({
+          label: `edit to ${text(priorRow.task_code) || text(priorRow.entity) || "row"}`,
+          run: async () => {
+            await fetch(undoApiPath, {
+              body: JSON.stringify({ action: "save", record: priorRow }),
+              headers: { "Content-Type": "application/json" },
+              method: "POST"
+            });
+            await reloadTaskLine();
+          }
+        });
+      } else if (!savedEditingRowId) {
+        const newId = text(serverRecord.__id);
+        pushUndo({
+          label: `new row ${text(serverRecord.task_code) || text(serverRecord.entity) || ""}`.trim(),
+          run: async () => {
+            if (newId) {
+              await fetch(`${undoApiPath}&id=${encodeURIComponent(newId)}`, { method: "DELETE" });
+            }
+            await reloadTaskLine();
+          }
+        });
+      }
       if (Object.keys(localEdits).length && !savedEditingRowId) {
         // Persist those in-flight edits now that the row has a real id.
         void saveInlineRow(reconciledRow);
@@ -1595,6 +1622,21 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
         oldValue: pending.oldValue,
         rowLabel: getRowLabel(row, rowsRef.current),
         taskCode: text(row.task_code)
+      });
+      const undoKey = pending.key;
+      const undoOldValue = pending.oldValue;
+      const undoRow = { ...row };
+      const undoApiPath = taskLineApiPath;
+      pushUndo({
+        label: `edit to ${text(row.task_code) || text(row.entity) || "row"}`,
+        run: async () => {
+          await fetch(undoApiPath, {
+            body: JSON.stringify({ action: "save", record: { ...undoRow, [undoKey]: undoOldValue } }),
+            headers: { "Content-Type": "application/json" },
+            method: "POST"
+          });
+          await reloadTaskLine();
+        }
       });
     }
     void saveInlineRow(row);
@@ -1676,6 +1718,23 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
         return;
       }
       setMessage(`Deleted ${label}.`);
+      const undoApiPath = taskLineApiPath;
+      const deletedRow = { ...row };
+      pushUndo({
+        label: `delete of ${text(deletedRow.task_code) || label}`,
+        run: async () => {
+          await fetch(undoApiPath, {
+            body: JSON.stringify({
+              action: "import",
+              importRows: [{ ...deletedRow, import_action: "Add", target_id: "" }],
+              returnRows: false
+            }),
+            headers: { "Content-Type": "application/json" },
+            method: "POST"
+          });
+          await reloadTaskLine();
+        }
+      });
     } catch {
       setRows(previous);
       setMessage("Could not delete the task.");
@@ -2184,6 +2243,28 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
       }
 
       setMessage(`Imported ${file.name}: ${summary.added} added, ${summary.updated} updated, ${summary.deleted} deleted, ${summary.skipped} already present.`);
+      const allAdd = importRows.every((importRow) => text(importRow.import_action || "Add").toLowerCase() === "add");
+      const addedCodes = importRows
+        .filter((importRow) => text(importRow.import_action || "Add").toLowerCase() === "add")
+        .map((importRow) => text((importRow as { task_code?: string }).task_code))
+        .filter(Boolean);
+      if (allAdd && summary.added > 0 && addedCodes.length) {
+        const undoApiPath = taskLineApiPath;
+        const deleteRows = addedCodes.map((code) => ({ task_code: code, import_action: "Delete" }));
+        pushUndo({
+          label: `import of ${addedCodes.length} row${addedCodes.length === 1 ? "" : "s"}`,
+          run: async () => {
+            for (let start = 0; start < deleteRows.length; start += taskLineImportBatchSize) {
+              await fetch(undoApiPath, {
+                body: JSON.stringify({ action: "import", importRows: deleteRows.slice(start, start + taskLineImportBatchSize), returnRows: false }),
+                headers: { "Content-Type": "application/json" },
+                method: "POST"
+              });
+            }
+            await reloadTaskLine();
+          }
+        });
+      }
       await reloadTaskLine();
     } catch (error) {
       console.error("TaskLine import error:", error);
