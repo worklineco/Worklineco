@@ -54,9 +54,11 @@ export async function GET(request: Request) {
 
   const role = text(auth.user.app_metadata?.workline_role).toLowerCase();
   const email = text(auth.user.email).toLowerCase();
+  const isPartner = role.includes("partner");
+  const isSeniorManager = role.includes("senior manager");
 
-  if (!role.includes("partner") && !extraScratchpadViewers.includes(email)) {
-    return NextResponse.json({ error: "Only partners can view team scratchpads." }, { status: 403 });
+  if (!isPartner && !isSeniorManager && !extraScratchpadViewers.includes(email)) {
+    return NextResponse.json({ error: "Only partners and senior managers can view team scratchpads." }, { status: 403 });
   }
 
   const { data, error } = await admin
@@ -88,8 +90,14 @@ export async function GET(request: Request) {
     })
   );
 
-  const scope = viewerTeamScope[email] ?? [];
-  const scopedMembers = scope.length
+  // Partners (and listed extra viewers) see every team's pad, unless a tighter
+  // viewerTeamScope is configured for them. A Senior Manager who is not a
+  // Partner sees only the pads of members who share one of their own teams -
+  // their juniors.
+  const explicitScope = viewerTeamScope[email];
+  const scope =
+    explicitScope ?? (!isPartner && isSeniorManager ? readUserTeams(auth.user) : null);
+  const scopedMembers = scope
     ? members.filter((member) =>
         member.teams.some((team) => scope.some((allowed) => normalizeTeam(allowed) === normalizeTeam(team)))
       )
