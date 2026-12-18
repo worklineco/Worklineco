@@ -181,6 +181,10 @@ function compareCells(left: CellValue | undefined, right: CellValue | undefined,
 export function GstrNineNineCRegister({ workbook }: { workbook: GstrWorkbookData }) {
   const preparedSheet = useMemo(() => prepareFirstSheet(workbook), [workbook]);
   const [sourceRows, setSourceRows] = useState<CellValue[][]>(preparedSheet.rows);
+  // Rows kept on screen while you edit them, so a cell edit that no longer
+  // matches an active filter does not make the row vanish out from under you.
+  // Cleared whenever the filters/search/sort change or the data reloads.
+  const [stickyRowKeys, setStickyRowKeys] = useState<Set<string>>(() => new Set());
   const { canEditRegisterRef } = useRegisterEditAccess();
   const [search, setSearch] = useState("");
   const [columnValueFilters, setColumnValueFilters] = useState<ColumnValueFilters>({});
@@ -212,6 +216,9 @@ export function GstrNineNineCRegister({ workbook }: { workbook: GstrWorkbookData
 
   const rows = useMemo(() => {
     const visibleRows = activeSheet.rows.filter((row) => {
+      // A row being edited stays visible even when its new value no longer
+      // matches the active filter, so you have time to finish typing.
+      if (stickyRowKeys.has(String(row[activeSheet.columns.length]))) return true;
       if (query && !activeSheet.columns.some((_, index) => cellText(row[index]).toLowerCase().includes(query))) return false;
       return activeFilterEntries.every(({ columnIndex, selectedValues }) =>
         selectedValues.includes(getFilterValueKey(row[columnIndex]))
@@ -221,7 +228,14 @@ export function GstrNineNineCRegister({ workbook }: { workbook: GstrWorkbookData
     return [...visibleRows].sort((left, right) =>
       compareCells(left[sortState.columnIndex], right[sortState.columnIndex], sortState.direction)
     );
-  }, [activeFilterEntries, activeSheet, query, sortState]);
+  }, [activeFilterEntries, activeSheet, query, sortState, stickyRowKeys]);
+  useEffect(() => {
+    // Changing any filter, the search, or the sort re-queries the view, so the
+    // "keep visible while editing" pins are dropped and the new filter applies
+    // cleanly.
+    setStickyRowKeys((current) => (current.size ? new Set<string>() : current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columnValueFilters, search, sortState]);
 
   const hasActiveFilters = Boolean(query) || activeFilterEntries.length > 0 || Boolean(sortState);
   const totalWidth = activeSheet.columns.reduce((total, column) => total + columnWidth(column), 0);
@@ -288,6 +302,7 @@ export function GstrNineNineCRegister({ workbook }: { workbook: GstrWorkbookData
           return;
         }
         setEntryTeam(result.team ?? "");
+        setStickyRowKeys((current) => (current.size ? new Set<string>() : current));
         const overrides = new Map((result.overrides ?? []).map((item) => [`${item.row_key}|${item.column}`, item.value ?? ""]));
         const addedRows: CellValue[][] = (result.rows ?? [])
           .filter((item) => item.row_key)
@@ -464,6 +479,9 @@ export function GstrNineNineCRegister({ workbook }: { workbook: GstrWorkbookData
     setEditing(null);
     if (edit.value === edit.original) return;
     setSourceRows((current) => current.map((row) => String(row[columnCount]) === edit.rowKey ? row.map((value, index) => index === edit.columnIndex ? edit.value : value) : row));
+    // Keep this row on screen while it is being edited, even if its new value
+    // no longer matches an active filter.
+    setStickyRowKeys((current) => (current.has(edit.rowKey) ? current : new Set(current).add(edit.rowKey)));
     setMessage("Saving...");
     try {
       const response = await fetch("/api/gstr-9-9c", {
