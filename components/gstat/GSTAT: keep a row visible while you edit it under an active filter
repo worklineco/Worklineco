@@ -322,6 +322,10 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
   const [isViewOnlyDialogOpen, setIsViewOnlyDialogOpen] = useState(false);
   const [isEmbedded, setIsEmbedded] = useState(false);
   const [rows, setRows] = useState<AppealRow[]>(initialRows);
+  // Rows kept on screen while you edit them, so a cell edit that no longer
+  // matches an active filter does not make the row vanish out from under you.
+  // Cleared whenever the filters/search/sort change or the data reloads.
+  const [stickyRowIds, setStickyRowIds] = useState<Set<string>>(() => new Set());
   const [columnValueFilters, setColumnValueFilters] = useState<ColumnValueFilters>({});
   const [columnTextFilters, setColumnTextFilters] = useState<ColumnTextFilters>({});
   const [columnOrder, setColumnOrder] = useState<string[]>(defaultColumnOrder);
@@ -462,6 +466,11 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
       const visibleRows = rows
         .map((row, index) => ({ row, originalIndex: index }))
         .filter(({ row, originalIndex }) => {
+          // A row being edited stays visible even when its new value no longer
+          // matches the active filter, so you have time to finish typing.
+          if (row.id && stickyRowIds.has(String(row.id))) {
+            return true;
+          }
           if (!showNtbdRows && isNtbdStatus(row.data.Status)) {
             return false;
           }
@@ -495,8 +504,15 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
 
       return [...visibleRows].sort((left, right) => compareRowsForColumn(left, right, sortColumn, sortState.direction));
     },
-    [activeColumnFilterEntries, activeColumnTextFilterEntries, deferredGlobalSearch, duplicateOiaNumbers, rows, rowSearchText, showNtbdRows, sortState]
+    [activeColumnFilterEntries, activeColumnTextFilterEntries, deferredGlobalSearch, duplicateOiaNumbers, rows, rowSearchText, showNtbdRows, sortState, stickyRowIds]
   );
+  useEffect(() => {
+    // Changing any filter, the search, or the sort re-queries the view, so the
+    // "keep visible while editing" pins are dropped and the new filter applies
+    // cleanly.
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columnValueFilters, columnTextFilters, globalSearch, showNtbdRows, sortState]);
   
   const filteredUniqueAppeals = useMemo(
     () => new Set(filteredRows.map(({ row }) => String(row.data["OIA No"] ?? "").trim()).filter(Boolean)).size,
@@ -862,6 +878,7 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
   }
 
   async function loadRows() {
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
     const cached = !dataHydratedRef.current ? getCached<AppealRow[]>("gstat") : undefined;
     dataHydratedRef.current = true;
 
@@ -1564,6 +1581,10 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
     });
 
     if (row.id) {
+      // Keep this row on screen while it is being edited, even if its new value
+      // no longer matches an active filter.
+      const stickyId = String(row.id);
+      setStickyRowIds((current) => (current.has(stickyId) ? current : new Set(current).add(stickyId)));
       queueCellSave(String(row.id), columnKey, nextValue);
       const priorRow = { ...row, data: { ...row.data } };
       const priorId = String(row.id);
