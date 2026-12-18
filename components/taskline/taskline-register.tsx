@@ -328,6 +328,10 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
   const [isViewOnlyDialogOpen, setIsViewOnlyDialogOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
+  // Rows kept on screen while you edit them, so a cell edit that no longer
+  // matches an active filter does not make the row vanish mid-typing. Cleared
+  // whenever the filters/search/sort change or the data reloads.
+  const [stickyRowIds, setStickyRowIds] = useState<Set<string>>(() => new Set());
   const [sortState, setSortState] = useState<{ dir: "asc" | "desc"; key: string } | null>(null);
   const [valueFilters, setValueFilters] = useState<Record<string, string[]>>({});
   const [openFilterKey, setOpenFilterKey] = useState<string | null>(null);
@@ -589,13 +593,21 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
       columnFilters,
       dueColorFilter,
       dueRange,
+      keepIds: stickyRowIds,
       search,
       sortState,
       statusFilter,
       valueFilters
     }),
-    [scopedRows, columnFilters, dueColorFilter, dueRange, search, sortState, statusFilter, valueFilters]
+    [scopedRows, columnFilters, dueColorFilter, dueRange, stickyRowIds, search, sortState, statusFilter, valueFilters]
   );
+  useEffect(() => {
+    // Changing any filter, the search, or the sort re-queries the view, so the
+    // "keep visible while editing" pins are dropped and the new filter applies
+    // cleanly.
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [columnFilters, valueFilters, search, statusFilter, dueColorFilter, dueRange, sortState]);
   const hasActiveColumnFilters = Object.values(columnFilters).some((value) => value.trim());
   const hasActiveDataQuery = Boolean(
     search.trim() ||
@@ -1371,6 +1383,8 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
 
   async function reloadTaskLine() {
     clearCached(taskLineRowsCacheKey);
+    // Fresh server data is authoritative, so drop the "keep visible" edit pins.
+    setStickyRowIds((current) => (current.size ? new Set<string>() : current));
     return loadAllTaskLine(false);
   }
 
@@ -1673,6 +1687,9 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
     }
 
     setRows((current) => current.map((item) => (item.__id === rowId ? { ...item, ...changes } : item)));
+    // Keep this row on screen while it is being edited, even if its new value
+    // no longer matches an active filter.
+    setStickyRowIds((current) => (current.has(rowId) ? current : new Set(current).add(rowId)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entityGroupByName, flushPendingCellEdit]);
 
@@ -5256,6 +5273,9 @@ type TaskLineFilterInput = {
   columnFilters: Record<string, string>;
   dueColorFilter: string[];
   dueRange: { end: string; preset: string; start: string };
+  // Row ids kept visible regardless of the filters, so a row you are editing
+  // does not vanish the moment its new value stops matching an active filter.
+  keepIds?: Set<string>;
   search: string;
   sortState: { dir: "asc" | "desc"; key: string } | null;
   statusFilter: string;
@@ -5290,6 +5310,9 @@ function applyTaskLineFilters(sourceRows: TaskLineRow[], filters: TaskLineFilter
     .filter(([, values]) => values.length)
     .map(([key, values]) => [key, new Set(values.map((value) => normalizeOptionKey(value)))] as const);
   const result = sourceRows.filter((row) => {
+    if (filters.keepIds && filters.keepIds.has(text(row.__id))) {
+      return true;
+    }
     const matchesSearch = !query || taskLineColumns.some((column) => text(row[column.key]).toLowerCase().includes(query));
     const matchesStatus = !filters.statusFilter || text(row.status_open_close) === filters.statusFilter;
     const matchesColumns = Object.entries(filters.columnFilters).every(([key, value]) => {
