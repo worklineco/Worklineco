@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, Download, FileText, Filter, Network, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, Copy, Download, FileText, Filter, Network, Plug, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { filterOptionHighlightClass, useFilterMenuKeys } from "@/components/shared/filter-menu-keys";
@@ -551,6 +551,144 @@ function buildCaseMap(groups: CaseGroup[], foldedByCase: Map<string, string[]> =
   return rows;
 }
 
+const helperZipUrl = "/WorkLineGSTHelper-Windows.zip";
+const helperInstallRoot = "%LOCALAPPDATA%\\WorkLine\\GSTHelper";
+const helperRegisterCommand = `powershell -NoProfile -ExecutionPolicy Bypass -File "${helperInstallRoot}\\scripts\\register-portable-helper.ps1" -InstallRoot "${helperInstallRoot}"`;
+const helperStartCommand = `"${helperInstallRoot}\\node\\node.exe" "${helperInstallRoot}\\scripts\\gst-collector-server.mjs"`;
+
+function CopyCommand({ command, label }: { command: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+
+  return (
+    <div className="mt-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-black uppercase tracking-wide text-slate-500">{label}</span>
+        <button
+          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-black text-slate-600 transition hover:bg-slate-50"
+          onClick={() => {
+            void navigator.clipboard
+              .writeText(command)
+              .then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 2000);
+              })
+              .catch(() => undefined);
+          }}
+          type="button"
+        >
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <code className="mt-1 block overflow-x-auto whitespace-pre rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold text-slate-700">
+        {command}
+      </code>
+    </div>
+  );
+}
+
+/**
+ * The helper runs on the user's own computer and the page can only reach it on
+ * 127.0.0.1. This panel is the only way to install it, so it carries the
+ * download, a connection test that says plainly what it found, and the manual
+ * commands for a machine where Windows blocks the installer.
+ */
+function HelperSetupPanel() {
+  const [isOpen, setIsOpen] = useState(false);
+  const [status, setStatus] = useState<"checking" | "idle" | "offline" | "online">("idle");
+
+  async function checkHelper() {
+    setStatus("checking");
+
+    try {
+      const response = await fetch(`${HELPER_URL}/health`, { cache: "no-store" });
+      setStatus(response.ok ? "online" : "offline");
+    } catch {
+      setStatus("offline");
+    }
+  }
+
+  return (
+    <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70">
+      <button
+        className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
+        onClick={() => setIsOpen((current) => !current)}
+        type="button"
+      >
+        <span className="inline-flex items-center gap-2 text-sm font-black text-navy-800">
+          <Plug className="size-4" />
+          Helper setup
+          <span className="text-xs font-bold text-slate-500">
+            Get data needs the WorkLine GST Helper running on this computer
+          </span>
+        </span>
+        {isOpen ? <ChevronDown className="size-4 text-slate-500" /> : <ChevronRight className="size-4 text-slate-500" />}
+      </button>
+
+      {isOpen ? (
+        <div className="border-t border-slate-200 px-4 py-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-navy-700 px-4 text-sm font-black text-white transition hover:bg-navy-800"
+              href={helperZipUrl}
+            >
+              <Download className="size-4" />
+              Download GST helper (Windows)
+            </a>
+
+            <button
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-black text-slate-700 transition hover:bg-slate-50"
+              onClick={() => void checkHelper()}
+              type="button"
+            >
+              <RefreshCw className={`size-4 ${status === "checking" ? "animate-spin" : ""}`} />
+              Check helper connection
+            </button>
+
+            {status === "online" ? (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-black text-emerald-700">
+                <Check className="size-3.5" />
+                Helper is running on this computer
+              </span>
+            ) : null}
+            {status === "offline" ? (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-black text-rose-700">
+                <AlertTriangle className="size-3.5" />
+                Nothing answered on 127.0.0.1:48782
+              </span>
+            ) : null}
+          </div>
+
+          <ol className="mt-4 space-y-1.5 text-xs font-semibold text-slate-600">
+            <li>1. Download the ZIP above, then right-click it in Downloads and choose Extract All.</li>
+            <li>2. Open the extracted folder and double-click &ldquo;Install WorkLine GST Helper.bat&rdquo;. If Windows warns you, click More info, then Run anyway.</li>
+            <li>3. Come back here and click Check helper connection. It should say the helper is running.</li>
+            <li>
+              4. Put the portal logins in Downloads\WorkLineCo.xlsx, column A the GSTIN, column B the user ID, column C
+              the password. They stay on this computer.
+            </li>
+          </ol>
+
+          <details className="mt-4 rounded-lg border border-slate-200 bg-white px-3 py-2">
+            <summary className="cursor-pointer text-xs font-black text-navy-800">Windows blocked the install?</summary>
+            <p className="mt-2 text-xs font-semibold text-slate-600">
+              Smart App Control blocks .bat files on some laptops. Extract the ZIP into {helperInstallRoot} yourself,
+              then press Win+R and run the first command. It registers the helper, starts it, and starts it again at
+              every logon. The second command only starts it once, for a quick test.
+            </p>
+            <CopyCommand command={helperRegisterCommand} label="Install and start (Win+R)" />
+            <CopyCommand command={helperStartCommand} label="Start once (Win+R)" />
+          </details>
+
+          <p className="mt-3 text-[11px] font-bold text-slate-400">
+            The helper listens on 127.0.0.1:48782 and never leaves this computer. Each laptop installs it once.
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function GstTracker() {
   const [clients, setClients] = useState<GstClient[]>([]);
   const [selectedGstin, setSelectedGstin] = useState("");
@@ -742,7 +880,7 @@ export function GstTracker() {
       }
     }
     setError(
-      "The WorkLine GST Helper didn’t start. Open it once from Tools → install/start the GST Helper, then click Get data again."
+      "The WorkLine GST Helper did not answer on this computer. Open “Helper setup” below, install it once, then click Get data again."
     );
   }
 
@@ -1023,6 +1161,8 @@ export function GstTracker() {
             </label>
           ))}
         </div>
+
+        <HelperSetupPanel />
 
         {message ? (
           <p className="mt-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-bold text-sky-800">{message}</p>

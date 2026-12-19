@@ -11,9 +11,12 @@ const outputZip = path.join(rootDir, "public", "WorkLineGSTHelper-Windows.zip");
 const nodeArchiveName = `node-v${nodeVersion}-win-x64.zip`;
 const nodeDownloadUrl = `https://nodejs.org/dist/v${nodeVersion}/${nodeArchiveName}`;
 
+// Only what the helper itself runs. The web app's own package.json used to go
+// in here, which pulled next, react and every other production dependency into
+// a laptop download that needs none of them.
+const helperDependencies = ["@supabase/supabase-js", "playwright-core", "xlsx"];
+
 const bundleFiles = [
-  "package.json",
-  "package-lock.json",
   "scripts/gst-collector-server.mjs",
   "scripts/gst-portal-collector.mjs",
   "scripts/gst-helper-home.mjs",
@@ -126,15 +129,36 @@ function copyBundleFiles() {
   }
 }
 
+function writeHelperManifest() {
+  const appManifest = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+  const dependencies = {};
+
+  for (const name of helperDependencies) {
+    const version = appManifest.dependencies?.[name];
+
+    if (!version) {
+      throw new Error(`The app's package.json no longer lists ${name}, which the GST helper needs.`);
+    }
+
+    dependencies[name] = version;
+  }
+
+  fs.writeFileSync(
+    path.join(stagingDir, "package.json"),
+    `${JSON.stringify({ dependencies, name: "workline-gst-helper", private: true, type: "module", version: "1.0.0" }, null, 2)}\n`,
+    "utf8",
+  );
+}
+
 function installDependencies() {
-  const result = spawnSync("npm", ["ci", "--omit=dev"], {
+  const result = spawnSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], {
     cwd: stagingDir,
     stdio: "inherit",
     shell: process.platform === "win32",
   });
 
   if (result.status !== 0) {
-    throw new Error("npm ci failed while building the portable GST helper package.");
+    throw new Error("npm install failed while building the portable GST helper package.");
   }
 }
 
@@ -175,6 +199,7 @@ function createZipArchive() {
 
 resetDirectory(stagingDir);
 copyBundleFiles();
+writeHelperManifest();
 await downloadNodeRuntime(stagingDir);
 installDependencies();
 writeUserFacingFiles();
