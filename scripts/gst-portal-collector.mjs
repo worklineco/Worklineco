@@ -530,6 +530,15 @@ async function waitForCaptchaAndSubmit(page) {
 
 async function waitForAuthenticatedPortal(page) {
   await page.waitForLoadState("domcontentloaded", { timeout: 20_000 }).catch(() => {});
+
+  // A rejection here is not a login problem, and the message should say so.
+  if (await isFirewallRejection(page)) {
+    throw new Error(
+      "The GST portal firewall rejected this session (\"The requested URL was rejected\"). " +
+        "Leave the portal alone for about fifteen minutes, then run Get data again."
+    );
+  }
+
   await page.waitForFunction(
     () =>
       location.href.includes("/auth/") ||
@@ -1217,6 +1226,74 @@ async function countNoticeListRows(page) {
     }
     return best;
   }).catch(() => -1);
+}
+
+/**
+ * Akamai, the portal's firewall, answers a burst of requests with a plain
+ * "The requested URL was rejected" page carrying a support ID. The sign-in is
+ * usually still good and the block lifts after a pause, but pressing on
+ * extends it, so a drill that lands on this page waits instead of retrying at
+ * once. WORKLINE_GST_FIREWALL_PAUSE_MS changes the first pause.
+ */
+const firewallPauseMs = Number(process.env.WORKLINE_GST_FIREWALL_PAUSE_MS || 60_000);
+
+/** A small gap between case pages. Steady beats fast: bursts are what trip the firewall. */
+const detailPaceMs = Number(process.env.WORKLINE_GST_PACE_MS || 250);
+
+async function pageText(page) {
+  try {
+    return await page.evaluate(() => document.body?.innerText?.slice(0, 3000) ?? "");
+  } catch {
+    return "";
+  }
+}
+
+async function isFirewallRejection(page) {
+  return /requested URL was rejected|support ID is/i.test(await pageText(page));
+}
+
+/**
+ * The case pages are the result of a form post, so Chrome cannot redraw one
+ * from history: going back or reloading shows "Confirm Form Resubmission".
+ * Recovery is always a fresh navigation through the portal's own menu.
+ */
+async function isResubmitPrompt(page) {
+  return /Confirm Form Resubmission|ERR_CACHE_MISS/i.test(await pageText(page));
+}
+
+async function openNoticesListFresh(page) {
+  return goToPortalPage(page, {
+    groupLabel: "User Services",
+    hrefFragment: "auth/viewnotice",
+    itemLabel: "View Notices and Orders",
+    label: "Notices & Orders (recover)",
+    ready: async () => (await countNoticeListRows(page)) >= 0
+  }).catch(() => false);
+}
+
+/** Wait out a rejection, then come back to the list the long way round. */
+async function recoverFromFirewall(page, attempt, expectedRows = 0) {
+  const pause = firewallPauseMs * attempt;
+  console.log(
+    `    Portal firewall rejected that request. Waiting ${Math.round(pause / 1000)}s before trying again ` +
+      "(the block lifts on its own; hammering it makes it last longer)."
+  );
+  await page.waitForTimeout(pause);
+  await openNoticesListFresh(page);
+
+  if (expectedRows) {
+    await returnToNoticesList(page, expectedRows).catch(() => undefined);
+  }
+
+  const rows = await countNoticeListRows(page);
+
+  if (rows < 0) {
+    console.log("    Still blocked. Stopping this run so the session is not pushed further.");
+    return false;
+  }
+
+  console.log("    Back on the notices list.");
+  return true;
 }
 
 async function returnToNoticesList(page, expectedRows = 0) {
@@ -2335,7 +2412,29 @@ async function collectNoticesAndOrders(page) {
       continue;
     }
 
-    const opened = await openCaseDetail(page, index);
+    let opened = false;
+    let blocked = false;
+
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      opened = await openCaseDetail(page, index);
+
+      if (!(await isFirewallRejection(page)) && !(await isResubmitPrompt(page))) {
+        break;
+      }
+
+      opened = false;
+
+      if (!(await recoverFromFirewall(page, attempt, listRows.length))) {
+        blocked = true;
+        break;
+      }
+    }
+
+    if (blocked) {
+      console.log(`  Stopped at row ${index + 1}/${listRows.length}. Rows already collected are kept.`);
+      break;
+    }
+
     console.log(`  Row ${index + 1}/${listRows.length}: ${opened ? "opened case details" : "no detail page"}`);
 
     if (opened) {
@@ -2373,6 +2472,11 @@ async function collectNoticesAndOrders(page) {
     }
 
     await returnToNoticesList(page, listRows.length);
+
+    if (detailPaceMs) {
+      // A little jitter, so the drill does not look like clockwork.
+      await page.waitForTimeout(detailPaceMs + Math.floor(Math.random() * detailPaceMs));
+    }
   }
 
   if (reused) {
