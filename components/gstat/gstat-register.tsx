@@ -59,7 +59,7 @@ const actionColumnWidth = 152;
 const columnFilterOptionLimit = 1000;
 const blankColumnFilterValue = "__workline_column_blank__";
 const maxBulkDeleteRows = 5;
-const columnLayoutStorageKey = "workline:gstat-column-layout:v2";
+const columnLayoutStorageKey = "workline:gstat-column-layout:v3";
 const poaGptUrl = "https://chatgpt.com/g/g-6a1f3abf8d008191985119e155f67c5f-poa-vakalatnama-helper";
 const statusSummaryColors = ["#14b8a6", "#0ea5e9", "#a855f7", "#f59e0b", "#ef4444", "#22c55e", "#64748b", "#ec4899"];
 
@@ -68,7 +68,6 @@ const baseColumns: Column[] = [
   "Person handling",
   "Name",
   "Status",
-  "NTBD Reason",
   "Proceedings Status",
   "Bench",
   "Next Hearing Date",
@@ -88,7 +87,6 @@ const baseColumns: Column[] = [
   "APL 04 Date",
   "Appeal By",
   "Additional 10% compliances",
-  "Matter pending at high court",
   "Issue in brief",
   "Determined Tax Amount",
   "Determined Interest Amount",
@@ -105,11 +103,10 @@ const baseColumns: Column[] = [
   "Bill raised"
 ].map((label) => ({ key: label, label: label === "Sno" ? "Task Code" : label === "Person handling" ? "Team" : label }));
 
-const groupedColumns = [
-  { columns: ["IGST", "CGST", "SGST"], label: "Tax Demand" },
-  { columns: ["IGST", "CGST", "SGST"], label: "Penalty Demand" },
-  { columns: ["IGST", "CGST", "SGST"], label: "Pre Deposit Amount" }
-];
+// Tax Demand, Penalty Demand and Pre Deposit Amount were dropped from the
+// register. Nothing was deleted from the database, so putting a group back
+// here brings its figures back with it.
+const groupedColumns: { columns: string[]; label: string }[] = [];
 
 const demandColumns: Column[] = groupedColumns.flatMap((group) =>
   group.columns.map((label) => ({
@@ -130,7 +127,6 @@ const columnWidths: Record<string, number> = {
   "Person handling": 92,
   "Name": 160,
   "Status": 96,
-  "NTBD Reason": 170,
   "Proceedings Status": 132,
   "Bench": 132,
   "Next Hearing Date": 116,
@@ -150,7 +146,6 @@ const columnWidths: Record<string, number> = {
   "APL 04 Date": 106,
   "Appeal By": 130,
   "Additional 10% compliances": 142,
-  "Matter pending at high court": 146,
   "Issue in brief": 218,
   "Determined Tax Amount": 128,
   "Determined Interest Amount": 138,
@@ -172,7 +167,6 @@ const tableWidth = actionColumnWidth + columns.reduce((total, column) => total +
 const requiredBlankCheckColumns = baseColumns.filter(
   (column) =>
     column.key !== "Sno" &&
-    column.key !== "NTBD Reason" &&
     // The acknowledgment arrives only once the appeal is filed, so a blank
     // here is normal and never flagged.
     column.key !== "Acknowledgment No." &&
@@ -251,7 +245,6 @@ const editorSections = [
       "Person handling",
       "Name",
       "Status",
-      "NTBD Reason",
       "Proceedings Status",
       "Bench",
       "Next Hearing Date",
@@ -283,7 +276,6 @@ const editorSections = [
   {
     fields: [
       "Additional 10% compliances",
-      "Matter pending at high court",
       "Issue in brief",
       "Section No.",
       "Document Link",
@@ -305,11 +297,7 @@ const editorSections = [
     title: "GSTAT login"
   }
 ];
-const demandEditorGroups = [
-  { fields: ["Tax Demand - CGST", "Tax Demand - SGST", "Tax Demand - IGST"], title: "Tax Demand" },
-  { fields: ["Penalty Demand - CGST", "Penalty Demand - SGST", "Penalty Demand - IGST"], title: "Penalty Demand" },
-  { fields: ["Pre Deposit Amount - CGST", "Pre Deposit Amount - SGST", "Pre Deposit Amount - IGST"], title: "Pre Deposit Amount" }
-];
+const demandEditorGroups: { fields: string[]; title: string }[] = [];
 const dateFields = new Set(["Next Hearing Date", "Due Date"]);
 
 // An empty register stays empty (no placeholder sheet): team-scoped users
@@ -1012,9 +1000,16 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
           .filter((column) => getColumnImportSourceIndex(headerMap, column) !== undefined)
           .map((column) => column.key)
       );
-      const hasSecondHeaderRow = demandColumns.some(
-        (column) => headerMap.get(normalizeHeader(column.key)) !== undefined
-      );
+      // A file exported before the demand columns were dropped carries a second
+      // header row of IGST / CGST / SGST under the group names. It must still be
+      // recognised, or its sub-headings are read as the first row of data.
+      const secondRow = rawRows[headerIndex + 1] ?? [];
+      const subHeadingCount = secondRow.filter((value) =>
+        ["igst", "cgst", "sgst"].includes(String(value ?? "").trim().toLowerCase())
+      ).length;
+      const hasSecondHeaderRow =
+        subHeadingCount >= 3 ||
+        demandColumns.some((column) => headerMap.get(normalizeHeader(column.key)) !== undefined);
       const dataStartIndex = headerIndex + (hasSecondHeaderRow ? 2 : 1);
       const importedRows = rawRows
         .slice(dataStartIndex)
