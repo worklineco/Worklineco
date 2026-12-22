@@ -202,8 +202,7 @@ export async function POST(request: Request) {
 
     if (rows.length) {
       const extractedAt = text(payload.extractedAt) || new Date().toISOString();
-      const inserted = await admin.from("gst_litigation_cases").insert(
-        rows.map((raw, index) => {
+      const mapped = rows.map((raw, index) => {
           const row = (raw ?? {}) as Record<string, unknown>;
           const normalized = normalizePortalRow(row, index);
           const rowSource = text(row.sourceTab) || "gst-portal-local-collector";
@@ -224,11 +223,29 @@ export async function POST(request: Request) {
             source: rowSource,
             updated_at: new Date().toISOString()
           };
-        })
-      );
-      if (inserted.error) {
-        return NextResponse.json({ error: inserted.error.message }, { status: 500 });
+      });
+
+      // The portal lists the same reference more than once: a case shows up on
+      // two tabs, or a tab repeats a row per period. The table allows one row
+      // per reference and case id, so the batch is collapsed to the last copy
+      // of each, and written as an upsert. Without this the whole save failed
+      // on a duplicate key and nothing reached WorkLine.
+      const byKey = new Map<string, (typeof mapped)[number]>();
+
+      for (const row of mapped) {
+        byKey.set(`${row.ref_id ?? ""}|${row.case_id ?? ""}`, row);
       }
+
+      const deduped = Array.from(byKey.values());
+      const saved = await admin
+        .from("gst_litigation_cases")
+        .upsert(deduped, { onConflict: "organisation_id,gst_registration_id,ref_id,case_id" });
+
+      if (saved.error) {
+        return NextResponse.json({ error: saved.error.message }, { status: 500 });
+      }
+
+      return NextResponse.json({ ok: true, saved: deduped.length, skipped: rows.length - deduped.length });
     }
 
     return NextResponse.json({ ok: true, saved: rows.length });
