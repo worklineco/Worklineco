@@ -52,18 +52,44 @@ export async function GET(request: Request) {
     }
   }
 
-  const clients = clientRows
-    .map((row) => {
-      const values = (row.custom_values ?? {}) as ClientCustomValues;
-      const data = values ?? {};
-      return {
-        gstin: text(data["GSTIN/UIN"]).toUpperCase(),
-        group: text(data["Group"]),
-        hasCredentials: Boolean(text(data["GST-ID"]) && text(data["GST-PASS"])),
-        name: text(data["Particulars"]) || text(row.name)
-      };
-    })
-    .filter((client) => client.gstin)
+  // Client Records holds more than one row for some GSTINs, and only one of
+  // them carries the portal login. Listing every row let the picker land on a
+  // credential-less twin, which then reported that no password was saved. One
+  // GSTIN is one entry here, and the row that has the login wins; between two
+  // equals, the one with more of its fields filled in.
+  const filledFieldCount = (data: ClientCustomValues) =>
+    Object.values(data ?? {}).filter((value) => text(value)).length;
+
+  const byGstin = new Map<string, { entry: { gstin: string; group: string; hasCredentials: boolean; name: string }; filled: number }>();
+
+  for (const row of clientRows) {
+    const data = ((row.custom_values ?? {}) as ClientCustomValues) ?? {};
+    const gstin = text(data["GSTIN/UIN"]).toUpperCase();
+
+    if (!gstin) {
+      continue;
+    }
+
+    const entry = {
+      gstin,
+      group: text(data["Group"]),
+      hasCredentials: Boolean(text(data["GST-ID"]) && text(data["GST-PASS"])),
+      name: text(data["Particulars"]) || text(row.name)
+    };
+    const filled = filledFieldCount(data);
+    const held = byGstin.get(gstin);
+
+    if (
+      !held ||
+      (entry.hasCredentials && !held.entry.hasCredentials) ||
+      (entry.hasCredentials === held.entry.hasCredentials && filled > held.filled)
+    ) {
+      byGstin.set(gstin, { entry, filled });
+    }
+  }
+
+  const clients = Array.from(byGstin.values())
+    .map((held) => held.entry)
     .sort((a, b) => a.name.localeCompare(b.name));
 
   // With login=1, also return the stored GST login for the requested GSTIN so
@@ -72,18 +98,21 @@ export async function GET(request: Request) {
   // GST-ID / GST-PASS on the Client Records register.
   let login: { clientName: string; password: string; userId: string } | null = null;
   if (gstin && new URL(request.url).searchParams.get("login") === "1") {
-    const match = clientRows.find((row) => {
-      const values = (row.custom_values ?? {}) as ClientCustomValues;
-      const data = values ?? {};
+    // Among the rows sharing this GSTIN, take one that actually has a login,
+    // not merely the first one stored.
+    const matches = clientRows.filter((row) => {
+      const data = ((row.custom_values ?? {}) as ClientCustomValues) ?? {};
       return text(data["GSTIN/UIN"]).toUpperCase() === gstin;
     });
-    if (match) {
-      const values = (match.custom_values ?? {}) as ClientCustomValues;
-      const data = values ?? {};
+
+    for (const match of matches) {
+      const data = ((match.custom_values ?? {}) as ClientCustomValues) ?? {};
       const userId = text(data["GST-ID"]);
       const password = text(data["GST-PASS"]);
+
       if (userId && password) {
         login = { clientName: text(data["Particulars"]) || text(match.name), password, userId };
+        break;
       }
     }
   }
