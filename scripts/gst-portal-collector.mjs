@@ -1780,7 +1780,14 @@ async function collectApplications(page, appType, startDmy, options = {}) {
     return [];
   }
 
-  await selectAppealType(page, appType);
+  if (!(await selectAppealType(page, appType))) {
+    console.log(
+      `Applications (${appType}): the Application Type dropdown would not take the value, so no search was run. ` +
+        "Notices and demands are unaffected."
+    );
+    return [];
+  }
+
   // Start the 90-day windows from the earliest notice this run has seen
   // instead of July 2017 - an application cannot predate the proceedings it
   // belongs to, and this turns ~38 searches into a handful for most clients.
@@ -1847,7 +1854,11 @@ async function collectApplications(page, appType, startDmy, options = {}) {
     if (!(await page.locator("#up_type").count().catch(() => 0))) {
       await returnToMyApplications(page);
     }
-    await selectAppealType(page, appType);
+    if (!(await selectAppealType(page, appType))) {
+      console.log(`  ${appType} ${index + 1}/${found.length} ${app.arn}: Application Type would not set - skipping this one.`);
+      continue;
+    }
+
     // Re-search the exact window that returned this application - that window
     // is KNOWN to return it (v65's drill-down rule).
     await runApplicationSearch(page, app.from, app.to);
