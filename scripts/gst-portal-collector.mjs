@@ -851,6 +851,30 @@ async function ensureNoModal(page) {
  *        tab back empty-handed.
  * @param urls direct addresses to try when the menu route fails entirely.
  */
+// A click on an Angular menu item renders the page in the same document, so
+// there is no navigation to wait for and a flat sleep is a guess: too short
+// and a slow page is called unreachable, too long and every run pays for it.
+// Poll the page's own readiness check instead, and stop early once the portal
+// has said Access Denied, because that never turns into a loaded page.
+async function waitForPortalPageReady(page, ready, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await page.waitForTimeout(1_000);
+    if (await ready()) {
+      return true;
+    }
+    if (Date.now() >= deadline) {
+      return false;
+    }
+    const denied = await page
+      .evaluate(() => /access denied/i.test(document.body ? document.body.innerText : ""))
+      .catch(() => false);
+    if (denied) {
+      return false;
+    }
+  }
+}
+
 async function goToPortalPage(page, { groupLabel, hrefFragment, itemLabel, label, ready, urls = [] }) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     console.log(`${label}: menu attempt ${attempt}/3.`);
@@ -875,6 +899,17 @@ async function goToPortalPage(page, { groupLabel, hrefFragment, itemLabel, label
     }
     await page.waitForTimeout(2_500);
 
+    // A real mouse click on the menu item comes first. The portal is an
+    // Angular app: its pages are entered through the menu, and a plain GET of
+    // the same address is answered with "Access Denied". So the click is not
+    // politeness, it is the only door that opens.
+    if (await realClickPortalLink(page, itemLabel)) {
+      if (await waitForPortalPageReady(page, ready)) {
+        console.log(`${label}: page loaded (menu attempt ${attempt}).`);
+        return true;
+      }
+    }
+
     // The destination link: found by its own href first (authoritative), by
     // text second; PRESENCE is enough - keep the href, JS-click the link.
     const href = await page.evaluate(({ fragments, wanted }) => {
@@ -893,14 +928,15 @@ async function goToPortalPage(page, { groupLabel, hrefFragment, itemLabel, label
       return link.href || "";
     }, { fragments: [hrefFragment].flat().filter(Boolean), wanted: itemLabel }).catch(() => "");
 
-    await page.waitForTimeout(2_500);
-    if (await ready()) {
+    if (await waitForPortalPageReady(page, ready)) {
       console.log(`${label}: page loaded (menu attempt ${attempt}).`);
       return true;
     }
 
     // Navigating straight to the link's own href, if clicking did not land.
-    if (href) {
+    // Last resort only: on the routes the portal guards, this GET is what
+    // earns the Access Denied page, so it is never tried on the first pass.
+    if (href && attempt >= 2) {
       console.log(`${label}: trying the link href directly.`);
       await page.goto(href, { waitUntil: "domcontentloaded" }).catch(() => undefined);
       await page.waitForTimeout(3_000);
