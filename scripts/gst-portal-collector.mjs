@@ -2378,8 +2378,13 @@ async function collectNoticesAndOrders(page) {
     ready: async () => (await countNoticeListRows(page)) >= 0
   });
   if (!reachedNotices) {
-    console.log("Notices & Orders: list not reachable — skipping.");
-    return [];
+    // Never reported as "0 notices": not reaching the page and the page having
+    // nothing on it mean entirely different things to whoever reads the result.
+    throw new Error(
+      (await isFirewallRejection(page))
+        ? "the portal firewall rejected the View Notices page"
+        : "could not open View Notices and Orders"
+    );
   }
 
   await clickPortalLinkByText(page, "100", "100 rows per page");
