@@ -720,6 +720,10 @@ export function GstTracker() {
 
   const selectedClient = useMemo(() => clients.find((client) => client.gstin === selectedGstin) ?? null, [clients, selectedGstin]);
   const watchTokenRef = useRef(0);
+  // The client whose stranded result has already been taken in this visit, so
+  // a reload of the list does not try to save it over and over.
+  const adoptedRef = useRef("");
+  const clientNameRef = useRef("");
 
   useEffect(() => {
     fetch("/api/gst", { cache: "no-store" })
@@ -728,24 +732,109 @@ export function GstTracker() {
       .catch(() => setError("Could not load clients from Client Records."));
   }, []);
 
-  const loadCases = useCallback(async (gstin: string) => {
-    if (!gstin) {
-      setCases([]);
-      setLastScrapedAt(null);
-      return;
+  /**
+   * A finished run is saved by the page that started it, so closing or
+   * reloading this tab mid-scrape used to strand the result on the computer:
+   * the helper had the rows, WorkLine showed none, and the only way back was
+   * to scrape the whole client again. Whenever the cases load, the helper is
+   * asked what it last collected for this client, and anything newer than what
+   * WorkLine holds is saved now.
+   */
+  const adoptHelperResult = useCallback(async (gstin: string, savedAt: string | null) => {
+    if (!gstin || adoptedRef.current === gstin) {
+      return false;
     }
-    setIsLoadingCases(true);
+
     try {
-      const response = await fetch(`/api/gst?gstin=${encodeURIComponent(gstin)}`, { cache: "no-store" });
-      const data = (await response.json()) as { cases?: GstCase[]; lastScrapedAt?: string | null };
-      setCases(Array.isArray(data?.cases) ? data.cases : []);
-      setLastScrapedAt(data?.lastScrapedAt ?? null);
+      const response = await fetch(`${HELPER_URL}/latest?gstin=${encodeURIComponent(gstin)}`, { cache: "no-store" });
+
+      if (!response.ok) {
+        return false;
+      }
+
+      type HelperOutput = { extractedAt?: string; rows?: unknown[]; sources?: string[] };
+      const envelope = (await response.json().catch(() => null)) as (HelperOutput & { payload?: HelperOutput }) | null;
+      const output: HelperOutput | null = envelope?.payload ?? envelope;
+      const rows = Array.isArray(output?.rows) ? output.rows : [];
+      const extractedAt = Date.parse(String(output?.extractedAt ?? ""));
+
+      if (!rows.length || Number.isNaN(extractedAt)) {
+        return false;
+      }
+
+      // Only when the computer holds something WorkLine has not got.
+      const savedMillis = savedAt ? Date.parse(savedAt) : 0;
+
+      if (savedMillis && extractedAt <= savedMillis) {
+        return false;
+      }
+
+      adoptedRef.current = gstin;
+      const saveResponse = await fetch("/api/gst", {
+        body: JSON.stringify({
+          action: "sync",
+          clientName: clientNameRef.current,
+          extractedAt: output?.extractedAt,
+          gstin,
+          rows,
+          sources: output?.sources ?? []
+        }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST"
+      });
+      const saveResult = (await saveResponse.json().catch(() => ({}))) as { error?: string; saved?: number };
+
+      if (!saveResponse.ok) {
+        setError(saveResult.error ?? "Could not save the finished portal run held on this computer.");
+        return false;
+      }
+
+      setMessage(`Picked up a finished portal run from this computer and saved ${saveResult.saved ?? rows.length} row(s).`);
+      return true;
     } catch {
-      setError("Could not load saved notices for this client.");
-    } finally {
-      setIsLoadingCases(false);
+      // No helper on this computer, or it is not running: nothing to adopt.
+      return false;
     }
   }, []);
+
+  const loadCases = useCallback(
+    async (gstin: string) => {
+      if (!gstin) {
+        setCases([]);
+        setLastScrapedAt(null);
+        return;
+      }
+      setIsLoadingCases(true);
+      try {
+        const response = await fetch(`/api/gst?gstin=${encodeURIComponent(gstin)}`, { cache: "no-store" });
+        const data = (await response.json()) as { cases?: GstCase[]; lastScrapedAt?: string | null };
+        setCases(Array.isArray(data?.cases) ? data.cases : []);
+        setLastScrapedAt(data?.lastScrapedAt ?? null);
+
+        if (await adoptHelperResult(gstin, data?.lastScrapedAt ?? null)) {
+          const refreshed = await fetch(`/api/gst?gstin=${encodeURIComponent(gstin)}`, { cache: "no-store" });
+          const refreshedData = (await refreshed.json()) as { cases?: GstCase[]; lastScrapedAt?: string | null };
+          setCases(Array.isArray(refreshedData?.cases) ? refreshedData.cases : []);
+          setLastScrapedAt(refreshedData?.lastScrapedAt ?? null);
+        }
+      } catch {
+        setError("Could not load saved notices for this client.");
+      } finally {
+        setIsLoadingCases(false);
+      }
+    },
+    [adoptHelperResult]
+  );
+
+  // Keep the name to hand for a result adopted from the computer, and let a
+  // change of client arm the adoption again.
+  useEffect(() => {
+    clientNameRef.current = selectedClient?.name ?? "";
+  }, [selectedClient]);
+
+  useEffect(() => {
+    adoptedRef.current = "";
+  }, [selectedGstin]);
 
   useEffect(() => {
     void loadCases(selectedGstin);
