@@ -844,7 +844,14 @@ async function ensureNoModal(page) {
 // own href, JS-click it, and if the click did not land NAVIGATE TO THE HREF
 // DIRECTLY. Every attempt ends with a check that the destination form really
 // loaded; the next attempt starts from the dashboard again.
-async function goToPortalPage(page, { groupLabel, hrefFragment, itemLabel, label, ready }) {
+/**
+ * @param hrefFragment one fragment, or several: the portal renames its own
+ *        routes (View Notices and Orders moved from /auth/viewnotice to
+ *        /auth/notices), and a menu link that no longer matches sent the whole
+ *        tab back empty-handed.
+ * @param urls direct addresses to try when the menu route fails entirely.
+ */
+async function goToPortalPage(page, { groupLabel, hrefFragment, itemLabel, label, ready, urls = [] }) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     console.log(`${label}: menu attempt ${attempt}/3.`);
     await page.goto(DASHBOARD_URL, { waitUntil: "domcontentloaded" }).catch(() => undefined);
@@ -870,10 +877,12 @@ async function goToPortalPage(page, { groupLabel, hrefFragment, itemLabel, label
 
     // The destination link: found by its own href first (authoritative), by
     // text second; PRESENCE is enough - keep the href, JS-click the link.
-    const href = await page.evaluate(({ fragment, wanted }) => {
+    const href = await page.evaluate(({ fragments, wanted }) => {
       const norm = (value) => String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
       const anchors = [...document.querySelectorAll("a")];
-      const byHref = fragment ? anchors.find((a) => (a.getAttribute("href") || "").includes(fragment)) : null;
+      const byHref = fragments.length
+        ? anchors.find((a) => fragments.some((fragment) => (a.getAttribute("href") || "").includes(fragment)))
+        : null;
       const byText = anchors.find((a) => norm(a.innerText) === norm(wanted));
       const link = byHref || byText;
       if (!link) {
@@ -882,7 +891,7 @@ async function goToPortalPage(page, { groupLabel, hrefFragment, itemLabel, label
       link.scrollIntoView({ block: "center" });
       link.click();
       return link.href || "";
-    }, { fragment: hrefFragment, wanted: itemLabel }).catch(() => "");
+    }, { fragments: [hrefFragment].flat().filter(Boolean), wanted: itemLabel }).catch(() => "");
 
     await page.waitForTimeout(2_500);
     if (await ready()) {
@@ -908,6 +917,20 @@ async function goToPortalPage(page, { groupLabel, hrefFragment, itemLabel, label
       console.log(`${label}: Access Denied - resetting via the dashboard.`);
     }
   }
+  // The menu is the polite way in, but the portal reshuffles it. Before
+  // giving up, try the page's own addresses.
+  for (const url of [urls].flat().filter(Boolean)) {
+    console.log(`${label}: menu failed - trying ${url} directly.`);
+    await page.goto(url, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+    await page.waitForTimeout(3_000);
+    await ensureNoModal(page);
+
+    if (await ready()) {
+      console.log(`${label}: page loaded (direct address).`);
+      return true;
+    }
+  }
+
   console.log(`${label}: page not reachable after 3 attempts.`);
   return false;
 }
@@ -1207,6 +1230,13 @@ async function extractCaseDetail(page) {
 // Returns to the notices list: click the "View Notices and Orders" breadcrumb,
 // and if that doesn't land on the list, go the Services route again.
 // How many data rows the notices list currently shows (-1 = not on the list).
+// Both spellings of the View Notices and Orders page. The portal moved it to
+// /auth/notices; the old route is kept for any instance still serving it.
+const noticeListUrls = [
+  "https://services.gst.gov.in/services/auth/notices",
+  "https://services.gst.gov.in/services/auth/viewnotice"
+];
+
 async function countNoticeListRows(page) {
   return page.evaluate(() => {
     if (!/notice\s*\/?\s*demand order id/i.test(document.body ? document.body.innerText : "")) {
@@ -1264,10 +1294,11 @@ async function isResubmitPrompt(page) {
 async function openNoticesListFresh(page) {
   return goToPortalPage(page, {
     groupLabel: "User Services",
-    hrefFragment: "auth/viewnotice",
+    hrefFragment: ["auth/notices", "auth/viewnotice"],
     itemLabel: "View Notices and Orders",
     label: "Notices & Orders (recover)",
-    ready: async () => (await countNoticeListRows(page)) >= 0
+    ready: async () => (await countNoticeListRows(page)) >= 0,
+    urls: noticeListUrls
   }).catch(() => false);
 }
 
@@ -1317,10 +1348,11 @@ async function returnToNoticesList(page, expectedRows = 0) {
   if (rows < 0) {
     await goToPortalPage(page, {
       groupLabel: "User Services",
-      hrefFragment: "auth/viewnotice",
+      hrefFragment: ["auth/notices", "auth/viewnotice"],
       itemLabel: "View Notices and Orders",
       label: "Notices & Orders (return)",
-      ready: async () => (await countNoticeListRows(page)) >= 0
+      ready: async () => (await countNoticeListRows(page)) >= 0,
+      urls: noticeListUrls
     });
     rows = await countNoticeListRows(page);
   }
@@ -2372,10 +2404,11 @@ async function collectNoticesAndOrders(page) {
 
   const reachedNotices = await goToPortalPage(page, {
     groupLabel: "User Services",
-    hrefFragment: "auth/viewnotice",
+    hrefFragment: ["auth/notices", "auth/viewnotice"],
     itemLabel: "View Notices and Orders",
     label: "Notices & Orders",
-    ready: async () => (await countNoticeListRows(page)) >= 0
+    ready: async () => (await countNoticeListRows(page)) >= 0,
+    urls: noticeListUrls
   });
   if (!reachedNotices) {
     // Never reported as "0 notices": not reaching the page and the page having
