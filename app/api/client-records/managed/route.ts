@@ -72,6 +72,7 @@ export async function POST(request: Request) {
 
   const payload = (await request.json()) as {
     action?: string;
+    group?: string;
     row?: RegisterRow;
     rowId?: string;
     rowIds?: string[];
@@ -165,6 +166,121 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ...(audit.data ? { auditLog: audit.data } : {}),
       row: normalizeClientRow(updated.data as ClientRecord, 0)
+    });
+  }
+
+  // One GSTIN, one row. Rows imported from different sheets left the same
+  // registration sitting on two or three records, each holding part of the
+  // picture, which is how the GST Tracker ended up on a record with no portal
+  // login. This folds them together inside one Group: the fullest record keeps
+  // its own values, takes whatever the others have that it lacks, and the rest
+  // go to Trash, where they can be restored.
+  if (action === "merge_duplicates") {
+    const group = String(payload.group ?? "").trim();
+
+    if (!group) {
+      return NextResponse.json({ error: "Filter the register to one Group before merging." }, { status: 400 });
+    }
+
+    const activeRows = await loadClients(admin, organisation.organisationId, activeSourceKey, true);
+
+    if (activeRows.error) {
+      return NextResponse.json({ error: activeRows.error.message }, { status: 500 });
+    }
+
+    const groupKey = group.toLowerCase();
+    const inGroup = ((activeRows.data ?? []) as ClientRecord[]).filter(
+      (row) => String((row.custom_values ?? {})["Group"] ?? "").trim().toLowerCase() === groupKey
+    );
+
+    const byGstin = new Map<string, ClientRecord[]>();
+
+    for (const row of inGroup) {
+      const gstin = String((row.custom_values ?? {})["GSTIN/UIN"] ?? "").replace(/[^0-9a-z]/gi, "").toUpperCase();
+
+      if (!gstin) {
+        continue;
+      }
+
+      byGstin.set(gstin, [...(byGstin.get(gstin) ?? []), row]);
+    }
+
+    const filledCount = (row: ClientRecord) =>
+      storedColumns.filter((column) => column !== "S.no." && normalizeCellValue((row.custom_values ?? {})[column])).length;
+    const hasLogin = (row: ClientRecord) => {
+      const values = row.custom_values ?? {};
+      return Boolean(normalizeCellValue(values["GST-ID"]) && normalizeCellValue(values["GST-PASS"]));
+    };
+
+    const patches: Array<{ id: string; patch: RegisterRow }> = [];
+    const toTrash: ClientRecord[] = [];
+    let mergedGstins = 0;
+
+    for (const rows of byGstin.values()) {
+      if (rows.length < 2) {
+        continue;
+      }
+
+      // The keeper is the record with the portal login, then the fullest one.
+      const ordered = [...rows].sort((first, second) => {
+        if (hasLogin(first) !== hasLogin(second)) {
+          return hasLogin(first) ? -1 : 1;
+        }
+
+        return filledCount(second) - filledCount(first);
+      });
+      const [keeper, ...others] = ordered;
+      const keeperValues = keeper.custom_values ?? {};
+      const patch: RegisterRow = {};
+
+      for (const column of storedColumns) {
+        if (column === "S.no." || normalizeCellValue(keeperValues[column])) {
+          continue;
+        }
+
+        const donor = others.find((row) => normalizeCellValue((row.custom_values ?? {})[column]));
+
+        if (donor) {
+          patch[column] = (donor.custom_values ?? {})[column] ?? "";
+        }
+      }
+
+      if (Object.keys(patch).length) {
+        patches.push({ id: keeper.id, patch });
+      }
+
+      toTrash.push(...others);
+      mergedGstins += 1;
+    }
+
+    for (let index = 0; index < patches.length; index += 500) {
+      const { error } = await admin.rpc("bulk_patch_client_records", {
+        p_organisation_id: organisation.organisationId,
+        p_patches: patches.slice(index, index + 500)
+      });
+
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+    }
+
+    const trashError = await moveClientRowsToTrash(admin, organisation.organisationId, auth.user.id, toTrash);
+
+    if (trashError) {
+      return NextResponse.json({ error: trashError.message }, { status: 500 });
+    }
+
+    await writeAuditLog(
+      admin,
+      organisation.organisationId,
+      auth.user.id,
+      "client_record.merge_duplicates",
+      { group, gstins: mergedGstins, trashed: toTrash.length },
+      null
+    );
+
+    return NextResponse.json({
+      summary: { group, gstins: mergedGstins, patched: patches.length, trashed: toTrash.length }
     });
   }
 

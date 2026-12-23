@@ -13,6 +13,7 @@ import {
   Menu,
   RotateCcw,
   Search,
+  Merge,
   Trash2,
   Upload,
   X
@@ -266,6 +267,38 @@ export function ClientRecordsRegister() {
     setSelectedIds(new Set());
     setMessage("");
     setIsLoading(false);
+  }
+
+  /**
+   * Fold the duplicate GSTINs of one Group into a single record each. The
+   * Group comes from the register's own Group filter, so the run is always
+   * scoped to what is on screen, never the whole register.
+   */
+  async function mergeDuplicatesInGroup() {
+    const group =
+      String(columnFilters["Group"] ?? "").trim() ||
+      (valueFilters["Group"]?.length === 1 ? String(valueFilters["Group"][0]).trim() : "");
+
+    if (!group) {
+      setMessage("Filter the Group column to one group first, then merge. This never runs on the whole register.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Merge duplicate GSTINs in the "${group}" group?\n\n` +
+        "For each GSTIN, the record holding the portal login (or the fullest one) is kept and takes any detail the " +
+        "others have that it lacks. The other records move to Trash, where you can restore them."
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    await saveAction({ action: "merge_duplicates", group }, (result) => {
+      const summary = (result.summary ?? {}) as { gstins?: number; patched?: number; trashed?: number };
+      return `Merged ${summary.gstins ?? 0} duplicated GSTIN(s) in ${group}: ${summary.patched ?? 0} record(s) filled in, ${summary.trashed ?? 0} moved to Trash.`;
+    });
+    await loadRows();
   }
 
   async function saveAction(body: Record<string, unknown>, successMessage: string | ((result: SaveActionResult) => string)) {
@@ -819,6 +852,7 @@ export function ClientRecordsRegister() {
                 <ClientMenuItem icon={sortState?.direction === "desc" ? ArrowDown : ArrowUp} label="Reset sort" onClick={() => { setIsActionsOpen(false); setSortState(null); }} />
                 <ClientMenuItem icon={Upload} label="Import Excel" onClick={() => { setIsActionsOpen(false); fileInputRef.current?.click(); }} />
                 <ClientMenuItem icon={Download} label="Export Excel" onClick={() => { setIsActionsOpen(false); exportExcel(); }} />
+                <ClientMenuItem icon={Merge} label="Merge duplicate GSTINs" onClick={() => { setIsActionsOpen(false); void mergeDuplicatesInGroup(); }} />
                 <ClientMenuItem icon={Trash2} label="Trash" onClick={() => { setIsActionsOpen(false); setIsTrashOpen((current) => !current); }} />
                 <ClientMenuItem icon={History} label="Audit" onClick={() => { setIsActionsOpen(false); setIsAuditOpen((current) => !current); }} />
                 <ClientMenuItem icon={RefreshCw} label="Refresh" onClick={() => { setIsActionsOpen(false); void loadRows(); }} />
