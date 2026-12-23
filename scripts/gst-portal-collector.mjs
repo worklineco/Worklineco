@@ -3128,6 +3128,10 @@ async function main() {
       const selectedSources = new Set(options.sources);
       console.log(`Selected sources: ${[...selectedSources].join(", ") || "none"}`);
       const rows = [];
+      // What each tab actually did, so a tab that failed is never mistaken for
+      // a tab that is genuinely empty - by the server, which must not clear
+      // good rows, or by the person reading the result in WorkLine.
+      const sourceSummary = [];
 
       const runSource = async (key, label, collector) => {
         if (!selectedSources.has(key)) {
@@ -3139,7 +3143,10 @@ async function main() {
             row.sourceTab = key;
           });
           rows.push(...sourceRows);
+          sourceSummary.push({ key, label, rows: sourceRows.length, status: "ok" });
+          console.log(`${label}: ${sourceRows.length} row(s).`);
         } catch (sourceError) {
+          sourceSummary.push({ error: sourceError.message, key, label, rows: 0, status: "failed" });
           console.error(`${label} collection failed: ${sourceError.message}`);
         }
       };
@@ -3223,11 +3230,19 @@ async function main() {
           source: "gst-portal-local-browser",
           extractedAt,
           sources: options.sources,
+          sourceSummary,
           rows,
         },
       });
 
       console.log("");
+      for (const item of sourceSummary) {
+        console.log(
+          item.status === "ok"
+            ? `  ${item.label}: ${item.rows} row(s).`
+            : `  ${item.label}: FAILED - ${item.error}`
+        );
+      }
       console.log(`Extracted ${rows.length} notice row(s).`);
       console.log(`Saved local output: ${outputPath}`);
 

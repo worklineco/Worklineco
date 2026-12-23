@@ -551,6 +551,27 @@ function buildCaseMap(groups: CaseGroup[], foldedByCase: Map<string, string[]> =
   return rows;
 }
 
+type HelperSourceSummary = { error?: string; key?: string; label?: string; rows?: number; status?: string };
+
+/** "View Notices: 0 · Appeal: 4 · SPL: 1 · Payment: 2", with failures named. */
+function describeSourceSummary(summary: unknown) {
+  if (!Array.isArray(summary) || !summary.length) {
+    return "";
+  }
+
+  const items = summary as HelperSourceSummary[];
+  const counts = items
+    .map((item) => `${item.label ?? item.key ?? "source"}: ${item.status === "failed" ? "failed" : (item.rows ?? 0)}`)
+    .join(" · ");
+  const failed = items.filter((item) => item.status === "failed");
+
+  if (!failed.length) {
+    return counts;
+  }
+
+  return `${counts}. ${failed.map((item) => `${item.label ?? item.key}: ${item.error ?? "failed"}`).join("; ")}`;
+}
+
 const helperZipUrl = "/WorkLineGSTHelper-Windows.zip";
 const helperInstallRoot = "%LOCALAPPDATA%\\WorkLine\\GSTHelper";
 const helperRegisterCommand = `powershell -NoProfile -ExecutionPolicy Bypass -File "${helperInstallRoot}\\scripts\\register-portable-helper.ps1" -InstallRoot "${helperInstallRoot}"`;
@@ -752,7 +773,7 @@ export function GstTracker() {
         return false;
       }
 
-      type HelperOutput = { extractedAt?: string; rows?: unknown[]; sources?: string[] };
+      type HelperOutput = { extractedAt?: string; rows?: unknown[]; sourceSummary?: unknown; sources?: string[] };
       const envelope = (await response.json().catch(() => null)) as (HelperOutput & { payload?: HelperOutput }) | null;
       const output: HelperOutput | null = envelope?.payload ?? envelope;
       const rows = Array.isArray(output?.rows) ? output.rows : [];
@@ -789,7 +810,11 @@ export function GstTracker() {
         return false;
       }
 
-      setMessage(`Picked up a finished portal run from this computer and saved ${saveResult.saved ?? rows.length} row(s).`);
+      const breakdown = describeSourceSummary(output?.sourceSummary);
+      setMessage(
+        `Picked up a finished portal run from this computer and saved ${saveResult.saved ?? rows.length} row(s).` +
+          (breakdown ? ` ${breakdown}` : "")
+      );
       return true;
     } catch {
       // No helper on this computer, or it is not running: nothing to adopt.
@@ -1024,7 +1049,11 @@ export function GstTracker() {
           setError(saveResult.error ?? "Could not save the fetched notices to WorkLine.");
           return;
         }
-        setMessage(`Saved ${saveResult.saved ?? (output.rows ?? []).length} notice row(s) from the portal.`);
+        const runBreakdown = describeSourceSummary((output as { sourceSummary?: unknown }).sourceSummary);
+        setMessage(
+          `Saved ${saveResult.saved ?? (output.rows ?? []).length} notice row(s) from the portal.` +
+            (runBreakdown ? ` ${runBreakdown}` : "")
+        );
         void loadCases(gstin);
         return;
       } catch {
