@@ -1138,7 +1138,9 @@ export function TaskLineRegister({ registerKey = "taskline", registerName = "Tas
         if (result.error) setMessage(result.error);
         return;
       }
-      const views = result.views ?? [];
+      // GSTAT keeps its own saved views in this same table under a prefixed
+      // name; they belong to that register's menu, not this one.
+      const views = (result.views ?? []).filter((view) => !String(view.name ?? "").startsWith("gstat::"));
       setSavedViews(views);
       if (applyDefault) {
         const preferred = views.find((view) => view.is_default);

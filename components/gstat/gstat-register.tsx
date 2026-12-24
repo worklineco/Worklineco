@@ -8,7 +8,7 @@ import { ViewOnlyAccessDialog } from "@/components/shared/view-only-access-dialo
 import { pushUndo } from "@/components/shared/undo";
 import { filterOptionHighlightClass, useFilterMenuKeys } from "@/components/shared/filter-menu-keys";
 import { readPrimaryTeam, readUserTeams, teamIsAllowed } from "@/lib/user-teams";
-import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Pin, ChevronUp, Download, Expand, ExternalLink, FileSpreadsheet, FileText, Filter, History, Menu, Pencil, Plus, ReceiptText, Search, Settings2, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Bookmark, Check, ChevronDown, Pin, ChevronUp, Download, Expand, ExternalLink, FileSpreadsheet, FileText, Filter, History, Menu, Pencil, Plus, ReceiptText, Search, Settings2, Star, Trash2, Upload, X } from "lucide-react";
 import { LoadingIndicator } from "@/components/shared/loading-indicator";
 import Link from "next/link";
 import { ChangeEvent, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -49,6 +49,19 @@ type SortDirection = "asc" | "desc";
 type SortState = { columnKey: string; direction: SortDirection } | null;
 type ColumnValueFilters = Record<string, string[]>;
 type ColumnTextFilters = Record<string, string>;
+// Saved views ("My Views"), the same feature the TaskLine registers have.
+// They share the taskline_views table, so a GSTAT view is stored under a
+// prefixed name and the two lists never show each other's views.
+const gstatViewPrefix = "gstat::";
+type GstatViewConfig = {
+  columnTextFilters?: ColumnTextFilters;
+  columnValueFilters?: ColumnValueFilters;
+  globalSearch?: string;
+  layout?: Partial<ColumnLayout>;
+  showNtbdRows?: boolean;
+  sortState?: SortState;
+};
+type GstatSavedView = { config: GstatViewConfig; id: string; is_default?: boolean; name: string };
 type ColumnFilterOption = { key: string; label: string };
 type FilterMenuPosition = { left: number; listMaxHeight: number; top: number };
 type InlineEditorState = { columnKey: string; rowIndex: number; value: string };
@@ -347,6 +360,10 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
   const [showNtbdRows, setShowNtbdRows] = useState(false);
   const [userAccess, setUserAccess] = useState<UserAccess>({ isPartner: false, team: "", teams: [] });
   const [sortState, setSortState] = useState<SortState>(null);
+  const [savedViews, setSavedViews] = useState<GstatSavedView[]>([]);
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
+  const [isViewsOpen, setIsViewsOpen] = useState(false);
+  const [viewNameDraft, setViewNameDraft] = useState("");
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
   const [, startRowsTransition] = useTransition();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -798,6 +815,168 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
     setFrozenColumnKeys(new Set(normalizedLayout.frozenColumnKeys));
     setIsColumnOptionsOpen(false);
   }
+
+  function captureViewConfig(): GstatViewConfig {
+    return {
+      columnTextFilters,
+      columnValueFilters,
+      globalSearch,
+      layout: {
+        frozenColumnKeys: Array.from(frozenColumnKeys),
+        hiddenColumnKeys: Array.from(hiddenColumnKeys),
+        order: columnOrder
+      },
+      showNtbdRows,
+      sortState
+    };
+  }
+
+  function applyViewConfig(config: GstatViewConfig) {
+    setColumnTextFilters(config.columnTextFilters ?? {});
+    setColumnValueFilters(config.columnValueFilters ?? {});
+    setGlobalSearch(config.globalSearch ?? "");
+    setSortState(config.sortState ?? null);
+    setShowNtbdRows(Boolean(config.showNtbdRows));
+    if (config.layout) {
+      const normalizedLayout = normalizeColumnLayout(config.layout);
+      setColumnOrder(normalizedLayout.order);
+      setHiddenColumnKeys(new Set(normalizedLayout.hiddenColumnKeys));
+      setFrozenColumnKeys(new Set(normalizedLayout.frozenColumnKeys));
+      saveColumnLayout(normalizedLayout);
+    }
+  }
+
+  function readViews(payload: { views?: GstatSavedView[] }) {
+    return (payload.views ?? [])
+      .filter((view) => String(view.name ?? "").startsWith(gstatViewPrefix))
+      .map((view) => ({ ...view, name: view.name.slice(gstatViewPrefix.length) }));
+  }
+
+  async function loadViews(applyDefault = false) {
+    try {
+      const response = await fetch("/api/taskline/views");
+      const result = (await response.json().catch(() => ({}))) as { error?: string; views?: GstatSavedView[] };
+      if (!response.ok) {
+        return;
+      }
+      const views = readViews(result);
+      setSavedViews(views);
+      if (applyDefault) {
+        const preferred = views.find((view) => view.is_default);
+        if (preferred) {
+          applyViewConfig(preferred.config ?? {});
+          setActiveViewId(preferred.id);
+        }
+      }
+    } catch {
+      // saved views are non-critical
+    }
+  }
+
+  async function saveView(name: string, id?: string) {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      return;
+    }
+    try {
+      const response = await fetch("/api/taskline/views", {
+        body: JSON.stringify({ config: captureViewConfig(), id: id ?? undefined, name: `${gstatViewPrefix}${trimmed}` }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST"
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string; views?: GstatSavedView[] };
+      if (!response.ok) {
+        setMessage(result.error ?? "Could not save the view.");
+        return;
+      }
+      const views = readViews(result);
+      setSavedViews(views);
+      const saved = views.find((view) => view.name === trimmed);
+      if (saved) {
+        setActiveViewId(saved.id);
+      }
+      setViewNameDraft("");
+      setMessage(id ? "View updated." : `View "${trimmed}" saved.`);
+    } catch {
+      setMessage("Could not save the view.");
+    }
+  }
+
+  function applyView(view: GstatSavedView) {
+    applyViewConfig(view.config ?? {});
+    setActiveViewId(view.id);
+    setIsViewsOpen(false);
+    setMessage(`Showing view "${view.name}".`);
+  }
+
+  async function setDefaultView(view: GstatSavedView) {
+    const makeDefault = !view.is_default;
+    try {
+      const response = await fetch("/api/taskline/views", {
+        body: JSON.stringify({ action: makeDefault ? "set_default" : "clear_default", id: view.id }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST"
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string; views?: GstatSavedView[] };
+      if (!response.ok) {
+        setMessage(result.error ?? "Could not update the default view.");
+        return;
+      }
+      setSavedViews(readViews(result));
+      setMessage(makeDefault ? `"${view.name}" will open by default.` : "Default view cleared.");
+    } catch {
+      setMessage("Could not update the default view.");
+    }
+  }
+
+  async function renameView(view: GstatSavedView) {
+    const next = window.prompt("Rename view", view.name)?.trim();
+    if (!next || next === view.name) {
+      return;
+    }
+    try {
+      const response = await fetch("/api/taskline/views", {
+        body: JSON.stringify({ config: view.config ?? {}, id: view.id, name: `${gstatViewPrefix}${next}` }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST"
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string; views?: GstatSavedView[] };
+      if (!response.ok) {
+        setMessage(result.error ?? "Could not rename the view.");
+        return;
+      }
+      setSavedViews(readViews(result));
+      setMessage("View renamed.");
+    } catch {
+      setMessage("Could not rename the view.");
+    }
+  }
+
+  async function deleteView(view: GstatSavedView) {
+    if (!window.confirm(`Delete the view "${view.name}"?`)) {
+      return;
+    }
+    try {
+      const response = await fetch(`/api/taskline/views?id=${encodeURIComponent(view.id)}`, { method: "DELETE" });
+      const result = (await response.json().catch(() => ({}))) as { error?: string; views?: GstatSavedView[] };
+      if (!response.ok) {
+        setMessage(result.error ?? "Could not delete the view.");
+        return;
+      }
+      setSavedViews(readViews(result));
+      if (activeViewId === view.id) {
+        setActiveViewId(null);
+      }
+      setMessage(`View "${view.name}" deleted.`);
+    } catch {
+      setMessage("Could not delete the view.");
+    }
+  }
+
+  useEffect(() => {
+    void loadViews(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     loadUserAccess();
@@ -1886,6 +2065,99 @@ export function GstatRegister({ isMaximized = false }: { isMaximized?: boolean }
                 ref={fileInputRef}
                 type="file"
               />
+              <div className="relative">
+                <button
+                  className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl border bg-white px-3 text-xs font-black uppercase shadow-sm transition hover:-translate-y-0.5 hover:bg-slate-50 hover:shadow-md ${activeViewId ? "border-navy-300 text-navy-800" : "border-slate-950/10 text-slate-800"}`}
+                  onClick={() => setIsViewsOpen((current) => !current)}
+                  type="button"
+                >
+                  <Bookmark className="size-4" />
+                  {savedViews.find((view) => view.id === activeViewId)?.name ?? "My Views"}
+                  <ChevronDown className="size-3.5" />
+                </button>
+                {isViewsOpen ? (
+                  <>
+                    <div className="fixed inset-0 z-[70]" onClick={() => setIsViewsOpen(false)} />
+                    <div className="absolute right-0 top-12 z-[75] w-72 rounded-xl border border-slate-200 bg-white p-2 text-left shadow-xl">
+                      <p className="px-2 pb-1 text-[10px] font-black uppercase tracking-wide text-slate-400">Saved views</p>
+                      <div className="max-h-56 overflow-y-auto">
+                        {savedViews.length ? (
+                          savedViews.map((view) => (
+                            <div
+                              className={`group flex items-center gap-1 rounded-md px-1 ${activeViewId === view.id ? "bg-navy-50" : "hover:bg-slate-50"}`}
+                              key={view.id}
+                            >
+                              <button
+                                className={`flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1.5 text-left text-xs font-bold normal-case ${activeViewId === view.id ? "text-navy-800" : "text-slate-700"}`}
+                                onClick={() => applyView(view)}
+                                type="button"
+                              >
+                                {activeViewId === view.id ? <Check className="size-3.5 shrink-0" /> : <span className="size-3.5 shrink-0" />}
+                                <span className="truncate">{view.name}</span>
+                              </button>
+                              <button
+                                className={`shrink-0 rounded p-1 ${view.is_default ? "text-amber-500" : "text-slate-300 hover:text-amber-500"}`}
+                                onClick={() => void setDefaultView(view)}
+                                title={view.is_default ? "Default view (opens on load) — click to unset" : "Set as default view"}
+                                type="button"
+                              >
+                                <Star className={`size-3 ${view.is_default ? "fill-amber-500" : ""}`} />
+                              </button>
+                              <button className="shrink-0 rounded p-1 text-slate-400 hover:text-navy-700" onClick={() => void renameView(view)} title="Rename view" type="button">
+                                <Pencil className="size-3" />
+                              </button>
+                              <button className="shrink-0 rounded p-1 text-slate-400 hover:text-rose-600" onClick={() => void deleteView(view)} title="Delete view" type="button">
+                                <Trash2 className="size-3" />
+                              </button>
+                            </div>
+                          ))
+                        ) : (
+                          <p className="px-2 py-2 text-xs font-semibold normal-case text-slate-400">No saved views yet.</p>
+                        )}
+                      </div>
+                      {activeViewId ? (
+                        <button
+                          className="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-bold normal-case text-slate-600 hover:bg-slate-50"
+                          onClick={() => {
+                            const active = savedViews.find((view) => view.id === activeViewId);
+                            if (active) {
+                              void saveView(active.name, active.id);
+                            }
+                          }}
+                          type="button"
+                        >
+                          Update this view with current filters
+                        </button>
+                      ) : null}
+                      <div className="mt-2 space-y-2 border-t border-slate-100 pt-2">
+                        <p className="px-1 text-[10px] font-black uppercase tracking-wide text-slate-400">Save current as new view</p>
+                        <div className="flex gap-1.5">
+                          <input
+                            className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 px-2 text-xs font-semibold normal-case outline-none focus:border-navy-400"
+                            onChange={(event) => setViewNameDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" && viewNameDraft.trim()) {
+                                void saveView(viewNameDraft);
+                              }
+                            }}
+                            placeholder="View name"
+                            value={viewNameDraft}
+                          />
+                          <button
+                            className="inline-flex h-8 items-center gap-1 rounded-md bg-navy-700 px-2.5 text-xs font-bold normal-case text-white transition hover:bg-navy-800 disabled:opacity-40"
+                            disabled={!viewNameDraft.trim()}
+                            onClick={() => void saveView(viewNameDraft)}
+                            type="button"
+                          >
+                            <Plus className="size-3.5" /> Save
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+
               <div className="relative">
                 <button
                   aria-label="Actions menu"
