@@ -722,6 +722,9 @@ export function GstTracker() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"cases" | "map">("cases");
   const [demandPopup, setDemandPopup] = useState<{ caseId: string; demands: DemandInfo[] } | null>(null);
+  const [weeklyRun, setWeeklyRun] = useState<{ current: string; done: number; total: number } | null>(null);
+  const weeklyStopRef = useRef(false);
+  const weeklyStartedRef = useRef(false);
   const [casesSort, setCasesSort] = useState<GstSortState>(null);
   const [casesValueFilters, setCasesValueFilters] = useState<Record<string, string[]>>({});
   const casesMenu = useGstFilterMenu();
@@ -958,6 +961,175 @@ export function GstTracker() {
     document.body.appendChild(frame);
     window.setTimeout(() => frame.remove(), 4000);
   }
+
+  // ---- Weekly run -------------------------------------------------------
+  // One client at a time, because the portal allows a single session per
+  // login. Each client needs its own CAPTCHA typed by hand, so the queue
+  // stops the moment a run ends without saving anything rather than racing
+  // ahead through logins nobody is there to clear.
+  const weeklyGroup = "Genus";
+
+  function weeklyClients() {
+    return clients
+      .filter((client) => client.group.trim().toLowerCase() === weeklyGroup.toLowerCase() && client.hasCredentials)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async function runClientInQueue(
+    client: GstClient,
+    sources: SourceKey[]
+  ): Promise<{ ok: boolean; reason?: string; saved?: number }> {
+    const loginResponse = await fetch(`/api/gst?gstin=${encodeURIComponent(client.gstin)}&login=1`, { cache: "no-store" });
+    const loginResult = (await loginResponse.json().catch(() => ({}))) as {
+      login?: { clientName?: string; password?: string; userId?: string } | null;
+    };
+    const login = loginResult.login;
+    if (!loginResponse.ok || !login?.userId || !login?.password) {
+      return { ok: false, reason: "no GST ID / password is saved for it in Client Records" };
+    }
+
+    const startedAt = Date.now();
+    const startPayload = {
+      clientName: login.clientName ?? client.name,
+      gstPass: login.password,
+      gstUser: login.userId,
+      gstin: client.gstin,
+      searchEmpty: false,
+      sources
+    };
+
+    try {
+      const started = await fetch(`${HELPER_URL}/start`, {
+        body: JSON.stringify(startPayload),
+        headers: { "Content-Type": "application/json" },
+        method: "POST"
+      });
+      if (!started.ok) {
+        const body = (await started.json().catch(() => ({}))) as { error?: string };
+        return { ok: false, reason: body.error ?? "the helper would not start the fetch" };
+      }
+    } catch {
+      return { ok: false, reason: "the WorkLine GST Helper is not running on this computer" };
+    }
+
+    const deadline = Date.now() + 45 * 60 * 1000;
+    let sawRunning = false;
+    let gracePolls = 0;
+
+    while (Date.now() < deadline) {
+      if (weeklyStopRef.current) {
+        return { ok: false, reason: "you stopped the run" };
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 5000));
+
+      // Finished? The output file is written at the very end of a run.
+      try {
+        const response = await fetch(`${HELPER_URL}/latest?gstin=${encodeURIComponent(client.gstin)}`, { cache: "no-store" });
+        if (response.ok) {
+          const envelope = (await response.json().catch(() => null)) as {
+            payload?: { extractedAt?: string; rows?: unknown[]; sources?: string[] };
+          } | null;
+          const output = envelope?.payload ?? (envelope as { extractedAt?: string; rows?: unknown[]; sources?: string[] } | null);
+          const extractedAt = Date.parse(String(output?.extractedAt ?? ""));
+          if (output && !Number.isNaN(extractedAt) && extractedAt >= startedAt - 60_000) {
+            const saveResponse = await fetch("/api/gst", {
+              body: JSON.stringify({
+                action: "sync",
+                clientName: startPayload.clientName,
+                extractedAt: output.extractedAt,
+                gstin: client.gstin,
+                rows: output.rows ?? [],
+                sources: output.sources ?? sources
+              }),
+              headers: { "Content-Type": "application/json" },
+              method: "POST"
+            });
+            const saveResult = (await saveResponse.json().catch(() => ({}))) as { error?: string; saved?: number };
+            if (!saveResponse.ok) {
+              return { ok: false, reason: saveResult.error ?? "the fetched rows could not be saved to WorkLine" };
+            }
+            return { ok: true, saved: saveResult.saved ?? (output.rows ?? []).length };
+          }
+        }
+      } catch {
+        // helper busy - try again on the next poll
+      }
+
+      // Still going? The collector gives up about six minutes after the
+      // portal window opens if the CAPTCHA is never typed, and the lock is
+      // released when it exits.
+      try {
+        const statusResponse = await fetch(`${HELPER_URL}/status?gstin=${encodeURIComponent(client.gstin)}`, { cache: "no-store" });
+        if (statusResponse.ok) {
+          const status = (await statusResponse.json().catch(() => ({}))) as { running?: boolean };
+          if (status.running) {
+            sawRunning = true;
+            gracePolls = 0;
+          } else if (sawRunning) {
+            gracePolls += 1;
+            if (gracePolls >= 3) {
+              return { ok: false, reason: "the run ended without saving anything, so the CAPTCHA was probably never entered" };
+            }
+          }
+        }
+      } catch {
+        // older helper without /status - fall back to the deadline
+      }
+    }
+
+    return { ok: false, reason: "it did not finish within 45 minutes" };
+  }
+
+  async function runWeeklyQueue() {
+    if (weeklyRun) {
+      return;
+    }
+    const list = weeklyClients();
+    if (!list.length) {
+      setError(`No ${weeklyGroup} client has a GST ID and password saved in Client Records.`);
+      return;
+    }
+
+    weeklyStopRef.current = false;
+    setError("");
+    setMessage("");
+    const sources: SourceKey[] = ["notices", "appeal", "spl", "payment"];
+    let saved = 0;
+
+    for (let index = 0; index < list.length; index += 1) {
+      const client = list[index];
+      setWeeklyRun({ current: client.name, done: index, total: list.length });
+      setSelectedGstin(client.gstin);
+      const outcome = await runClientInQueue(client, sources);
+      if (!outcome.ok) {
+        setWeeklyRun(null);
+        setError(
+          `Weekly run stopped at ${client.name} because ${outcome.reason}. ` +
+            `${index} of ${list.length} client(s) were updated. Click Weekly run again to start over.`
+        );
+        return;
+      }
+      saved += outcome.saved ?? 0;
+      void loadCases(client.gstin);
+    }
+
+    setWeeklyRun(null);
+    setMessage(`Weekly run finished: ${list.length} ${weeklyGroup} client(s), ${saved} row(s) saved.`);
+  }
+
+  // Opened by the Friday scheduled task as /gst?weekly=1: start the queue by
+  // itself once the client list is in.
+  useEffect(() => {
+    if (weeklyStartedRef.current || !clients.length) {
+      return;
+    }
+    if (new URLSearchParams(window.location.search).get("weekly") !== "1") {
+      return;
+    }
+    weeklyStartedRef.current = true;
+    void runWeeklyQueue();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clients]);
 
   function scheduleRefreshes() {
     for (const delay of [15000, 30000, 45000, 60000, 90000, 120000]) {
@@ -1258,7 +1430,36 @@ export function GstTracker() {
             <RefreshCw className={`size-4 ${isLoadingCases ? "animate-spin" : ""}`} />
             Refresh
           </button>
+
+          {weeklyRun ? (
+            <button
+              className="inline-flex h-11 items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 text-sm font-black text-rose-700 transition hover:bg-rose-100"
+              onClick={() => {
+                weeklyStopRef.current = true;
+              }}
+              type="button"
+            >
+              Stop weekly run
+            </button>
+          ) : (
+            <button
+              className="inline-flex h-11 items-center gap-2 rounded-lg border border-navy-200 bg-navy-50 px-4 text-sm font-black text-navy-800 transition hover:bg-navy-100 disabled:opacity-50"
+              disabled={isFetching}
+              onClick={() => void runWeeklyQueue()}
+              type="button"
+            >
+              <Download className="size-4" />
+              Weekly run (Genus)
+            </button>
+          )}
         </div>
+
+        {weeklyRun ? (
+          <p className="mt-3 rounded-lg bg-navy-50 px-3 py-2 text-sm font-bold text-navy-800">
+            Weekly run: {weeklyRun.done + 1} of {weeklyRun.total} — {weeklyRun.current}. Type that client&rsquo;s CAPTCHA in
+            the portal window when it appears; the queue moves on by itself.
+          </p>
+        ) : null}
 
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
           <span className="text-[11px] font-black uppercase tracking-wide text-slate-500">Update from portal:</span>

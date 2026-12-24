@@ -39,6 +39,15 @@ $taskTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -Settings $taskSettings -Force | Out-Null
 
+# Friday morning: open the GST Tracker with the weekly queue armed. The page
+# then runs the Genus clients one after another; the only manual step left is
+# the CAPTCHA for each login, which the portal will not accept from a script.
+$weeklyTaskName = "WorkLine GST Weekly Run"
+$weeklyAction = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c start `"`" `"https://worklineco.com/gst?weekly=1`""
+$weeklyTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Friday -At 11:00
+$weeklySettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+Register-ScheduledTask -TaskName $weeklyTaskName -Action $weeklyAction -Trigger $weeklyTrigger -Settings $weeklySettings -Force | Out-Null
+
 $existingHelper = $null
 try {
   $existingHelper = Invoke-WebRequest -Uri "http://127.0.0.1:$HelperPort/health" -UseBasicParsing -TimeoutSec 2

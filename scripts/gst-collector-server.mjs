@@ -219,6 +219,16 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
+  // Whether a run for this client is still going. The weekly queue needs to
+  // tell "still scraping" from "finished or gave up", and output only lands
+  // at the very end of a run, so the lock is the only honest signal.
+  if (request.method === "GET" && requestUrl.pathname === "/status") {
+    const gstin = String(requestUrl.searchParams.get("gstin") || "").trim().toUpperCase();
+    const startedAt = gstin ? runningSince(gstin) : null;
+    sendJson(response, 200, { gstin, running: Boolean(startedAt), startedAt: startedAt || null }, origin);
+    return;
+  }
+
   if (request.method === "GET" && requestUrl.pathname === "/latest") {
     const latest = findLatestOutput(requestUrl.searchParams.get("gstin"));
 
