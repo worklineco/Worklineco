@@ -84,6 +84,11 @@ const baseColumns: Column[] = [
   "Proceedings Status",
   "Bench",
   "Next Hearing Date",
+  "GSTAT Case No.",
+  "GSTAT Filing No.",
+  "GSTIN",
+  "Last Seen on Portal",
+  "Source",
   "Entity Group",
   "Entity Name",
   "State Name",
@@ -133,6 +138,9 @@ const columns = [...baseColumns, ...demandColumns, ...billingColumns];
 const importActionColumn = "Import Action";
 const importActionOptions = ["Add", "Update", "Delete"];
 const defaultColumnOrder = columns.map((column) => column.key);
+// Added with the GSTAT cause-list work; they sit together after Next Hearing
+// Date, in this order.
+const tribunalColumnKeys = ["GSTAT Case No.", "GSTAT Filing No.", "GSTIN", "Last Seen on Portal", "Source"];
 const columnByKey = new Map(columns.map((column) => [column.key, column]));
 const defaultColumnWidth = 92;
 const columnWidths: Record<string, number> = {
@@ -143,6 +151,11 @@ const columnWidths: Record<string, number> = {
   "Proceedings Status": 132,
   "Bench": 132,
   "Next Hearing Date": 116,
+  "GSTAT Case No.": 168,
+  "GSTAT Filing No.": 148,
+  "GSTIN": 148,
+  "Last Seen on Portal": 124,
+  "Source": 150,
   "Entity Group": 142,
   "Entity Name": 320,
   "State Name": 108,
@@ -261,6 +274,11 @@ const editorSections = [
       "Proceedings Status",
       "Bench",
       "Next Hearing Date",
+      "GSTAT Case No.",
+      "GSTAT Filing No.",
+      "GSTIN",
+      "Last Seen on Portal",
+      "Source",
       "Entity Group",
       "Entity Name",
       "State Name",
@@ -3128,6 +3146,18 @@ function normalizeColumnLayout(layout: Partial<ColumnLayout>): ColumnLayout {
 
       if (nextHearingDateIndex >= 0) {
         order.splice(nextHearingDateIndex, 0, key);
+        return;
+      }
+    }
+
+    // The tribunal columns belong with the hearing data, not at the far right
+    // of a layout someone saved before they existed.
+    if (tribunalColumnKeys.includes(key)) {
+      const previousKey = tribunalColumnKeys[tribunalColumnKeys.indexOf(key) - 1];
+      const anchorIndex = previousKey ? order.indexOf(previousKey) : order.indexOf("Next Hearing Date");
+
+      if (anchorIndex >= 0) {
+        order.splice(anchorIndex + 1, 0, key);
         return;
       }
     }
