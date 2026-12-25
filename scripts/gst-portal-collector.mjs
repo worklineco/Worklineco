@@ -1363,6 +1363,125 @@ async function recoverFromFirewall(page, attempt, expectedRows = 0) {
   return true;
 }
 
+// The notices list is paged. Reading only what is on screen kept the newest
+// 100 rows and silently dropped everything older, which is how a register
+// going back years came out starting at its hundredth-newest notice.
+const NOTICE_PAGER_SELECTOR = "ul.ng-table-pagination a.page-link, ul.pagination a.page-link, .ng-table-pager a";
+
+async function noticeListFingerprint(page) {
+  return page
+    .evaluate(() =>
+      [...document.querySelectorAll("table tbody tr")]
+        .slice(0, 3)
+        .map((row) => (row.innerText || "").replace(/\s+/g, " ").trim())
+        .join("||")
+        .slice(0, 300)
+    )
+    .catch(() => "");
+}
+
+async function currentNoticeListPage(page) {
+  return page
+    .evaluate((selector) => {
+      for (const link of document.querySelectorAll(selector)) {
+        const text = (link.innerText || "").trim();
+        if (!/^[0-9]+$/.test(text)) {
+          continue;
+        }
+        const item = link.closest ? link.closest("li") : null;
+        const classes = `${link.className || ""} ${item ? item.className : ""}`.toLowerCase();
+        if (classes.includes("active") || classes.includes("current")) {
+          return Number.parseInt(text, 10);
+        }
+      }
+      return 1;
+    }, NOTICE_PAGER_SELECTOR)
+    .catch(() => 1);
+}
+
+async function noticeListPageNumbers(page) {
+  const numbers = await page
+    .evaluate((selector) => {
+      const out = [];
+      for (const link of document.querySelectorAll(selector)) {
+        const text = (link.innerText || "").trim();
+        if (/^[0-9]+$/.test(text)) {
+          out.push(Number.parseInt(text, 10));
+        }
+      }
+      return out;
+    }, NOTICE_PAGER_SELECTOR)
+    .catch(() => []);
+  return [...new Set(numbers.filter((value) => value >= 1 && value <= 100))].sort((a, b) => a - b);
+}
+
+async function clickNoticePagerLink(page, label) {
+  return page
+    .evaluate(({ selector, wanted }) => {
+      for (const link of document.querySelectorAll(selector)) {
+        const text = (link.innerText || "").replace(/\s+/g, " ").trim();
+        if (text.toLowerCase() !== String(wanted).toLowerCase()) {
+          continue;
+        }
+        const item = link.closest ? link.closest("li") : null;
+        const classes = `${link.className || ""} ${item ? item.className : ""}`.toLowerCase();
+        if (classes.includes("disabled")) {
+          return false;
+        }
+        if (!link.offsetWidth && !link.offsetHeight) {
+          continue;
+        }
+        link.scrollIntoView({ block: "center" });
+        link.click();
+        return true;
+      }
+      return false;
+    }, { selector: NOTICE_PAGER_SELECTOR, wanted: label })
+    .catch(() => false);
+}
+
+async function goToNoticeListPage(page, number) {
+  if ((await currentNoticeListPage(page)) === number) {
+    return true;
+  }
+  for (let hop = 0; hop < 30; hop += 1) {
+    const before = await noticeListFingerprint(page);
+    const current = await currentNoticeListPage(page);
+    // The pager often shows only a window of numbers, so walk with Next when
+    // the wanted page is not on screen.
+    const clicked =
+      (await clickNoticePagerLink(page, String(number))) ||
+      (await clickNoticePagerLink(page, current < number ? "Next" : "Previous")) ||
+      (await clickNoticePagerLink(page, current < number ? ">" : "<"));
+    if (!clicked) {
+      console.log(`  Notices list: page ${number} is not reachable from page ${current}.`);
+      return false;
+    }
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      await page.waitForTimeout(400);
+      const now = await noticeListFingerprint(page);
+      if (now && now !== before) {
+        break;
+      }
+    }
+    if ((await currentNoticeListPage(page)) === number) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Back on the list AND on the page this row lives on. */
+async function ensureNoticeListPage(page, number, expectedRows) {
+  await returnToNoticesList(page, expectedRows);
+  if ((await currentNoticeListPage(page)) === number) {
+    return true;
+  }
+  const moved = await goToNoticeListPage(page, number);
+  await page.waitForTimeout(600);
+  return moved;
+}
+
 async function returnToNoticesList(page, expectedRows = 0) {
   // Already on the list with the rows intact? Nothing to do - the old flow
   // re-clicked the breadcrumb and "100 rows per page" after EVERY row, which
@@ -2460,7 +2579,47 @@ async function collectNoticesAndOrders(page) {
   await page.waitForTimeout(1_500);
 
   await logVisibleTableHeaders(page);
-  const listRows = await extractNoticeTableRows(page);
+
+  // Every page of the list, not just the one on screen. Each row remembers
+  // which page it came from, because the drill clicks it by position.
+  const listRows = [];
+  const seenListRows = new Set();
+  const pageNumbers = await noticeListPageNumbers(page);
+  const pagesToRead = pageNumbers.length ? pageNumbers : [1];
+  console.log(`Notices list: ${pagesToRead.length} page(s) of rows.`);
+  for (const number of pagesToRead) {
+    if (number !== 1 && !(await goToNoticeListPage(page, number))) {
+      console.log(`  Page ${number}: could not be opened - stopping the list read here.`);
+      break;
+    }
+    await page.waitForTimeout(800);
+    const pageRows = await extractNoticeTableRows(page);
+    let added = 0;
+    pageRows.forEach((row, position) => {
+      // A pager that quietly stayed put would otherwise double every row.
+      const signature = `${String(row.refId || "").trim()}|${String(row.dateOfIssue || "").trim()}|${String(row.description || "").trim()}`;
+      if (seenListRows.has(signature)) {
+        return;
+      }
+      seenListRows.add(signature);
+      row.listPage = number;
+      row.rowOnPage = position;
+      listRows.push(row);
+      added += 1;
+    });
+    console.log(`  Page ${number}: ${pageRows.length} row(s)${added === pageRows.length ? "" : `, ${added} new`}.`);
+    if (added === 0) {
+      break;
+    }
+  }
+  if (pagesToRead.length > 1) {
+    await goToNoticeListPage(page, 1);
+  }
+
+  const rowsOnListPage = new Map();
+  for (const row of listRows) {
+    rowsOnListPage.set(row.listPage ?? 1, (rowsOnListPage.get(row.listPage ?? 1) ?? 0) + 1);
+  }
   console.log(`Main table: ${listRows.length} row(s). Opening each View one by one...`);
 
   // Siblings share a case page: once a case is drilled, every other list row
@@ -2500,8 +2659,15 @@ async function collectNoticesAndOrders(page) {
     let opened = false;
     let blocked = false;
 
+    const listPage = listRows[index].listPage ?? 1;
+    const expectedOnPage = rowsOnListPage.get(listPage) ?? listRows.length;
+    const positionOnPage = listRows[index].rowOnPage ?? index;
+
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      opened = await openCaseDetail(page, index);
+      if (listPage !== 1) {
+        await ensureNoticeListPage(page, listPage, expectedOnPage);
+      }
+      opened = await openCaseDetail(page, positionOnPage);
 
       if (!(await isFirewallRejection(page)) && !(await isResubmitPrompt(page))) {
         break;
@@ -2509,7 +2675,7 @@ async function collectNoticesAndOrders(page) {
 
       opened = false;
 
-      if (!(await recoverFromFirewall(page, attempt, listRows.length))) {
+      if (!(await recoverFromFirewall(page, attempt, expectedOnPage))) {
         blocked = true;
         break;
       }
@@ -2556,7 +2722,7 @@ async function collectNoticesAndOrders(page) {
       }
     }
 
-    await returnToNoticesList(page, listRows.length);
+    await returnToNoticesList(page, rowsOnListPage.get(listRows[index].listPage ?? 1) ?? listRows.length);
 
     if (detailPaceMs) {
       // A little jitter, so the drill does not look like clockwork.
